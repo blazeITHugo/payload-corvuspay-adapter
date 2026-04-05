@@ -55,9 +55,7 @@ export function formatAmount(amount: number): string {
  * @param items - Cart items with name and quantity
  * @returns Cart description string
  */
-export function buildCartDescription(
-  items: Array<{ name: string; quantity: number }>
-): string {
+export function buildCartDescription(items: Array<{ name: string; quantity: number }>): string {
   if (items.length === 0) {
     return 'Order items'
   }
@@ -81,7 +79,7 @@ export async function getPaymentStatus(
   storeId: string,
   secretKey: string,
   orderNumber: string,
-  testMode: boolean
+  testMode: boolean,
 ): Promise<CorvusPayStatusResponse> {
   const apiUrl = getApiUrl(testMode)
   const timestamp = Math.floor(Date.now() / 1000).toString()
@@ -94,22 +92,39 @@ export async function getPaymentStatus(
 
   const signature = calculateSignature(params, secretKey)
 
-  const response = await fetch(`${apiUrl}status`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      ...params,
-      signature,
-    }),
-  })
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 30_000)
+
+  let response: Response
+  try {
+    response = await fetch(`${apiUrl}status`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        ...params,
+        signature,
+      }),
+      signal: controller.signal,
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new PaymentError('CorvusPay API request timed out (30s)')
+    }
+    throw error
+  } finally {
+    clearTimeout(timeout)
+  }
 
   if (!response.ok) {
     throw new PaymentError(`CorvusPay API error: ${response.status} ${response.statusText}`)
   }
 
-  const data = await response.json() as CorvusPayStatusResponse & { error?: string; error_message?: string }
+  const data = (await response.json()) as CorvusPayStatusResponse & {
+    error?: string
+    error_message?: string
+  }
 
   if (data.error) {
     throw new PaymentError(`CorvusPay error: ${data.error_message || data.error}`)
@@ -128,7 +143,7 @@ export async function getPaymentStatus(
  */
 export function buildCheckoutRedirectUrl(
   checkoutUrl: string,
-  params: Record<string, string>
+  params: Record<string, string>,
 ): string {
   const searchParams = new URLSearchParams(params)
   return `${checkoutUrl}?${searchParams.toString()}`
@@ -147,7 +162,7 @@ export function buildCheckoutRedirectUrl(
 export function buildPostRedirectUrl(
   serverUrl: string,
   checkoutUrl: string,
-  params: Record<string, string>
+  params: Record<string, string>,
 ): string {
   const encodedParams = Buffer.from(JSON.stringify(params)).toString('base64url')
   const encodedTarget = Buffer.from(checkoutUrl).toString('base64url')

@@ -1,9 +1,5 @@
 export { PaymentError } from './errors'
-export {
-  calculateSignature,
-  verifySignature,
-  buildCheckoutParams,
-} from './signature'
+export { calculateSignature, verifySignature, buildCheckoutParams } from './signature'
 export {
   CORVUSPAY_CHECKOUT_URL,
   CORVUSPAY_CHECKOUT_URL_TEST,

@@ -16,7 +16,7 @@ import type { CorvusPayAdapterClientArgs } from './types'
  * ```
  */
 export const corvuspayAdapterClient = (
-  config?: CorvusPayAdapterClientArgs
+  config?: CorvusPayAdapterClientArgs,
 ): PaymentAdapterClient => {
   const { label = 'CorvusPay' } = config || {}
 

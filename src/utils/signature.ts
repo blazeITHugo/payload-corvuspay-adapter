@@ -1,4 +1,4 @@
-import { createHmac } from 'crypto'
+import { createHmac, timingSafeEqual } from 'crypto'
 
 /**
  * Calculate HMAC-SHA256 signature for CorvusPay
@@ -13,17 +13,12 @@ import { createHmac } from 'crypto'
  * @param secretKey - CorvusPay secret key
  * @returns Hex-encoded HMAC-SHA256 signature
  */
-export function calculateSignature(
-  params: Record<string, string>,
-  secretKey: string
-): string {
+export function calculateSignature(params: Record<string, string>, secretKey: string): string {
   // Sort keys alphabetically
   const sortedKeys = Object.keys(params).sort()
 
   // Concatenate key+value pairs
-  const dataToSign = sortedKeys
-    .map((key) => `${key}${params[key]}`)
-    .join('')
+  const dataToSign = sortedKeys.map((key) => `${key}${params[key]}`).join('')
 
   // Calculate HMAC-SHA256
   const hmac = createHmac('sha256', secretKey)
@@ -43,7 +38,7 @@ export function calculateSignature(
 export function verifySignature(
   params: Record<string, string>,
   signature: string,
-  secretKey: string
+  secretKey: string,
 ): boolean {
   // Remove signature from params before calculating
   const paramsWithoutSignature = { ...params }
@@ -56,12 +51,7 @@ export function verifySignature(
     return false
   }
 
-  let result = 0
-  for (let i = 0; i < calculatedSignature.length; i++) {
-    result |= calculatedSignature.charCodeAt(i) ^ signature.charCodeAt(i)
-  }
-
-  return result === 0
+  return timingSafeEqual(Buffer.from(calculatedSignature), Buffer.from(signature))
 }
 
 /**
@@ -87,7 +77,7 @@ export function buildCheckoutParams(
   language: string,
   requireComplete: boolean,
   secretKey: string,
-  additionalParams?: Record<string, string>
+  additionalParams?: Record<string, string>,
 ): Record<string, string> {
   const params: Record<string, string> = {
     version: '1.6',

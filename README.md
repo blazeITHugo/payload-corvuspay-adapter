@@ -95,20 +95,20 @@ CORVUSPAY_SECRET_KEY=your-secret-key
 
 ### Server Adapter (`corvuspayAdapter`)
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `storeId` | `string` | **required** | CorvusPay Store ID from Merchant Portal |
-| `secretKey` | `string` | **required** | CorvusPay Secret Key for HMAC signatures |
-| `testMode` | `boolean` | `false` | Enable CorvusPay sandbox environment |
-| `lang` | `string` | `'sr'` | Payment page language (`sr`, `en`, `hr`, `sl`) |
-| `requireComplete` | `boolean` | `false` | Enable two-phase (auth + capture) transactions |
-| `label` | `string` | `'CorvusPay'` | Display label |
-| `serverUrl` | `string` | auto | Base URL for return redirects |
+| Option            | Type      | Default       | Description                                    |
+| ----------------- | --------- | ------------- | ---------------------------------------------- |
+| `storeId`         | `string`  | **required**  | CorvusPay Store ID from Merchant Portal        |
+| `secretKey`       | `string`  | **required**  | CorvusPay Secret Key for HMAC signatures       |
+| `testMode`        | `boolean` | `false`       | Enable CorvusPay sandbox environment           |
+| `lang`            | `string`  | `'sr'`        | Payment page language (`sr`, `en`, `hr`, `sl`) |
+| `requireComplete` | `boolean` | `false`       | Enable two-phase (auth + capture) transactions |
+| `label`           | `string`  | `'CorvusPay'` | Display label                                  |
+| `serverUrl`       | `string`  | auto          | Base URL for return redirects                  |
 
 ### Client Adapter (`corvuspayAdapterClient`)
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
+| Option  | Type     | Default       | Description                      |
+| ------- | -------- | ------------- | -------------------------------- |
 | `label` | `string` | `'CorvusPay'` | Display label for payment method |
 
 ## Mock Mode (Development)
@@ -124,6 +124,7 @@ corvuspayAdapter({
 ```
 
 In mock mode:
+
 - No real API calls are made
 - Payments are automatically "successful"
 - Transaction IDs start with `MOCK-`

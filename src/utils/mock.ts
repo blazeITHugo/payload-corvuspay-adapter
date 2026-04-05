@@ -32,11 +32,12 @@ export function generateMockTransId(orderNumber: string): string {
  */
 export function createMockCheckoutRedirect(
   orderNumber: string,
-  serverUrl: string
+  serverUrl: string,
+  locale: string = 'rs',
 ): string {
   const mockTransId = generateMockTransId(orderNumber)
   // Simulate successful payment by redirecting directly to confirm
-  return `${serverUrl}/checkout/confirm-order?order_number=${orderNumber}&transaction_id=${mockTransId}&response_code=00&signature=mock`
+  return `${serverUrl}/${locale}/checkout/confirm-order?order_number=${orderNumber}&transaction_id=${mockTransId}&response_code=00&signature=mock`
 }
 
 /**
@@ -45,7 +46,7 @@ export function createMockCheckoutRedirect(
 export function createMockStatusResponse(
   orderNumber: string,
   amount: number,
-  currency?: string
+  currency?: string,
 ): CorvusPayStatusResponse {
   return {
     order_number: orderNumber,

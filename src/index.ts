@@ -21,6 +21,10 @@ export type {
   ConfirmOrderReturnType,
 } from './types'
 
+// Refund
+export { refundPayment, partialRefundPayment } from './refund'
+export type { RefundResult, RefundConfig } from './refund'
+
 // Utils (for advanced usage)
 export {
   PaymentError,

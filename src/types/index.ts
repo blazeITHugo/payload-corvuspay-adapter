@@ -1,9 +1,5 @@
 // Config types
-export type {
-  CorvusPayAdapterArgs,
-  CorvusPayAdapterClientArgs,
-  CorvusPayLanguage,
-} from './config'
+export type { CorvusPayAdapterArgs, CorvusPayAdapterClientArgs, CorvusPayLanguage } from './config'
 
 // API types
 export type {

@@ -69,15 +69,18 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
 
     // Validate required data
     const currency = data.currency
-    const cart = data.cart as {
-      id: string | number
-      subtotal: number
-      items: Array<{
-        product: { title?: string; name?: string } | string | number
-        quantity: number
-      }>
-    } | undefined
-    const customerEmail = data.customerEmail || (req.user?.collection === 'users' ? req.user.email : undefined)
+    const cart = data.cart as
+      | {
+          id: string | number
+          subtotal: number
+          items: Array<{
+            product: { title?: string; name?: string } | string | number
+            quantity: number
+          }>
+        }
+      | undefined
+    const customerEmail =
+      data.customerEmail || (req.user?.collection === 'users' ? req.user.email : undefined)
 
     if (!currency) {
       throw new PaymentError('Currency is required.')
@@ -127,21 +130,51 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
           customerEmail, // Save for order creation
           // Store additional data for order creation
           ...(additionalData.discount ? { discount: additionalData.discount } : {}),
-          ...(additionalData.shippingMethod ? { shippingMethod: additionalData.shippingMethod } : {}),
-          ...(additionalData.shippingAddress ? { shippingAddress: additionalData.shippingAddress } : {}),
+          ...(additionalData.shippingMethod
+            ? { shippingMethod: additionalData.shippingMethod }
+            : {}),
+          ...(additionalData.shippingAddress
+            ? { shippingAddress: additionalData.shippingAddress }
+            : {}),
+          ...(additionalData.billingAddress
+            ? { billingAddress: additionalData.billingAddress }
+            : {}),
+          ...(additionalData.invoiceType ? { invoiceType: additionalData.invoiceType } : {}),
+          ...(additionalData.taxNumber ? { taxNumber: additionalData.taxNumber } : {}),
           ...(discountCents > 0 ? { subtotalBeforeDiscount: subtotalCents / 100 } : {}),
+          // Pricing breakdown (flat fields matching Transaction schema)
+          ...(additionalData.pricing
+            ? (() => {
+                const p = additionalData.pricing as Record<string, unknown>
+                return {
+                  ...(p.subtotal != null ? { subtotal: p.subtotal } : {}),
+                  ...(p.discountAmount != null ? { discountAmount: p.discountAmount } : {}),
+                  ...(p.shippingCost != null ? { shippingCost: p.shippingCost } : {}),
+                  ...(p.grandTotal != null ? { grandTotal: p.grandTotal } : {}),
+                  ...(p.freeShipping != null ? { freeShipping: p.freeShipping } : {}),
+                  ...(p.paymentSurcharge != null ? { paymentSurcharge: p.paymentSurcharge } : {}),
+                }
+              })()
+            : {}),
         },
       })
 
-      const orderNumber = String(transaction.id)
+      // Prefix with compact timestamp to avoid CorvusPay "already processed" errors
+      // after local DB resets (CorvusPay test env remembers order numbers permanently)
+      const epoch = Math.floor(Date.now() / 1000) - 1750000000 // compact offset from ~2025
+      const orderNumber = `${epoch}-${transaction.id}`
 
       // Build cart description
-      const cartItems = cart.items?.map((item) => {
-        const productName = typeof item.product === 'object' && item.product !== null
-          ? ((item.product as { title?: string; name?: string }).title || (item.product as { name?: string }).name || 'Item')
-          : 'Item'
-        return { name: productName, quantity: item.quantity }
-      }) || []
+      const cartItems =
+        cart.items?.map((item) => {
+          const productName =
+            typeof item.product === 'object' && item.product !== null
+              ? (item.product as { title?: string; name?: string }).title ||
+                (item.product as { name?: string }).name ||
+                'Item'
+              : 'Item'
+          return { name: productName, quantity: item.quantity }
+        }) || []
 
       const cartDescription = buildCartDescription(cartItems)
 
@@ -202,7 +235,8 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
 
         // Add success_url and cancel_url (API v1.6)
         // Build dynamically from server URL + lang if not explicitly configured
-        const effectiveSuccessUrl = successUrl || `${getServerUrl()}/${locale}/checkout/confirm-order`
+        const effectiveSuccessUrl =
+          successUrl || `${getServerUrl()}/${locale}/checkout/confirm-order`
         const effectiveCancelUrl = cancelUrl || `${getServerUrl()}/${locale}/checkout/cancel`
         additionalParams.success_url = effectiveSuccessUrl
         additionalParams.cancel_url = effectiveCancelUrl
@@ -216,7 +250,7 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
           lang,
           requireComplete,
           secretKey,
-          additionalParams
+          additionalParams,
         )
 
         const checkoutUrl = getCheckoutUrl(testMode)
@@ -244,11 +278,13 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
 
       // Mark transaction as failed
       if (transaction?.id) {
-        await payload.update({
-          collection: transactionsSlug as 'transactions',
-          id: transaction.id,
-          data: { status: 'failed' as const },
-        }).catch(e => payload.logger.error(e, 'Failed to update transaction status'))
+        await payload
+          .update({
+            collection: transactionsSlug as 'transactions',
+            id: transaction.id,
+            data: { status: 'failed' as const },
+          })
+          .catch((e) => payload.logger.error(e, 'Failed to update transaction status'))
       }
 
       if (error instanceof PaymentError) {
@@ -256,7 +292,7 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
       }
 
       throw new PaymentError(
-        error instanceof Error ? error.message : 'Unknown error initiating payment'
+        error instanceof Error ? error.message : 'Unknown error initiating payment',
       )
     }
   }
@@ -298,13 +334,41 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
         throw new PaymentError('Transaction not found')
       }
 
-      const transaction = transactionsResults.docs[0] as unknown as Record<string, unknown> & {
+      interface CorvuspayTransaction {
         id: string | number
         amount: number
         currency?: string
         customerEmail?: string
-        cart?: { id: string | number; items: Array<{ product: unknown; variant?: unknown; quantity: number }> }
+        cart?: {
+          id: string | number
+          items: Array<{ product: unknown; variant?: unknown; quantity: number }>
+        }
         corvuspay?: Record<string, unknown>
+        subtotal?: number
+        discountAmount?: number
+        shippingCost?: number
+        grandTotal?: number
+        freeShipping?: boolean
+        paymentSurcharge?: number
+        billingAddress?: Record<string, unknown>
+        invoiceType?: string
+        taxNumber?: string
+        [key: string]: unknown
+      }
+      const transaction = transactionsResults.docs[0] as unknown as CorvuspayTransaction
+
+      // Idempotency guard: if order already created for this transaction, return it
+      if (transaction.order) {
+        const existingOrderId =
+          typeof transaction.order === 'object' && transaction.order !== null
+            ? (transaction.order as { id: number }).id
+            : (transaction.order as number)
+        return {
+          message: 'Order already confirmed',
+          orderID: existingOrderId,
+          transactionID: transaction.id as number,
+          customerEmail: transaction.customerEmail,
+        }
       }
 
       // Verify payment
@@ -313,9 +377,13 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
       let maskedPan: string | undefined
       let cardBrand: string | undefined
 
-      if (isMockSignature(signature)) {
+      if (mockMode && isMockSignature(signature)) {
         payload.logger.info('🧪 MOCK MODE: Simulating successful payment verification')
-        const mockStatus = createMockStatusResponse(orderNumber, transaction.amount, transaction.currency)
+        const mockStatus = createMockStatusResponse(
+          orderNumber,
+          transaction.amount,
+          transaction.currency,
+        )
         paymentStatus = mockStatus.status
         approvalCode = mockStatus.approval_code
         maskedPan = mockStatus.masked_pan
@@ -351,18 +419,33 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
         approvalCode = approvalCodeParam
       }
 
-      // Extract order items from cart
-      const orderItems = (transaction.cart?.items?.map((item) => ({
-        product: typeof item.product === 'object' && item.product !== null
-          ? (item.product as { id: string | number }).id
-          : item.product,
-        variant: item.variant
-          ? (typeof item.variant === 'object' && item.variant !== null
-              ? (item.variant as { id: string | number }).id
-              : item.variant)
-          : undefined,
-        quantity: item.quantity,
-      })) || []) as Array<{ product?: number | null; variant?: number | null; quantity: number }>
+      // Extract order items from cart with currency-specific prices
+      const priceField = `priceIn${transaction.currency || 'EUR'}`
+      const salePriceField = `salePriceIn${transaction.currency || 'EUR'}`
+
+      const orderItems =
+        transaction.cart?.items?.map((item) => {
+          const product =
+            typeof item.product === 'object' && item.product !== null
+              ? (item.product as Record<string, unknown>)
+              : null
+          const variant =
+            item.variant && typeof item.variant === 'object'
+              ? (item.variant as Record<string, unknown>)
+              : null
+          const source = variant || product
+          const regularPrice = (source?.[priceField] as number) || 0
+          const salePrice = source?.saleEnabled ? (source?.[salePriceField] as number) : null
+          const price = salePrice && salePrice < regularPrice ? salePrice : regularPrice
+
+          return {
+            product: product ? (product.id as number) : item.product,
+            variant: variant ? (variant.id as number) : item.variant,
+            quantity: item.quantity,
+            priceAtPurchase: price / 100, // cents → decimal
+            name: (product?.title as string) || undefined,
+          }
+        }) || []
 
       // Create order
       const orderData = {
@@ -372,11 +455,29 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
         amount: transaction.amount,
         currency: transaction.currency,
         status: 'processing',
+        paymentMethod: 'corvuspay',
         // Copy additional data from transaction
         ...(transaction.discount ? { discount: transaction.discount } : {}),
         ...(transaction.shippingMethod ? { shippingMethod: transaction.shippingMethod } : {}),
-        ...(transaction.subtotalBeforeDiscount ? { subtotalBeforeDiscount: transaction.subtotalBeforeDiscount } : {}),
+        ...(transaction.subtotalBeforeDiscount
+          ? { subtotalBeforeDiscount: transaction.subtotalBeforeDiscount }
+          : {}),
         ...(transaction.shippingAddress ? { shippingAddress: transaction.shippingAddress } : {}),
+        // Pricing fields
+        ...(transaction.subtotal != null ? { subtotal: transaction.subtotal } : {}),
+        ...(transaction.discountAmount != null
+          ? { discountAmount: transaction.discountAmount }
+          : {}),
+        ...(transaction.shippingCost != null ? { shippingCost: transaction.shippingCost } : {}),
+        ...(transaction.grandTotal != null ? { grandTotal: transaction.grandTotal } : {}),
+        ...(transaction.freeShipping != null ? { freeShipping: transaction.freeShipping } : {}),
+        ...(transaction.paymentSurcharge != null
+          ? { paymentSurcharge: transaction.paymentSurcharge }
+          : {}),
+        // Billing + invoice
+        ...(transaction.billingAddress ? { billingAddress: transaction.billingAddress } : {}),
+        ...(transaction.invoiceType ? { invoiceType: transaction.invoiceType } : {}),
+        ...(transaction.taxNumber ? { taxNumber: transaction.taxNumber } : {}),
       }
 
       const order = await payload.create({
@@ -425,7 +526,7 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
       }
 
       throw new PaymentError(
-        error instanceof Error ? error.message : 'Unknown error confirming order'
+        error instanceof Error ? error.message : 'Unknown error confirming order',
       )
     }
   }

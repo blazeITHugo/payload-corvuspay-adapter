@@ -6,6 +6,4 @@
 
 export { corvuspayAdapterClient } from './corvuspayAdapterClient'
 
-export type {
-  CorvusPayAdapterClientArgs,
-} from './types'
+export type { CorvusPayAdapterClientArgs } from './types'
