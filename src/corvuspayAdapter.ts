@@ -219,8 +219,10 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
             additionalParams.cardholder_zip_code = String(shippingAddress.postalCode)
           }
           if (shippingAddress.country) {
-            // cardholder_country_code is MANDATORY (ISO 3166-1 alpha-2)
+            // cardholder_country_code is MANDATORY for API validation (ISO 3166-1 alpha-2)
             additionalParams.cardholder_country_code = String(shippingAddress.country)
+            // cardholder_country prefills the country field on CorvusPay's checkout form
+            additionalParams.cardholder_country = String(shippingAddress.country)
           }
           if (shippingAddress.phone) {
             additionalParams.cardholder_phone = String(shippingAddress.phone)
@@ -230,7 +232,9 @@ export const corvuspayAdapter = (config: CorvusPayAdapterArgs): PaymentAdapter =
         // cardholder_country_code is MANDATORY — fallback based on currency
         if (!additionalParams.cardholder_country_code) {
           const countryCodeMap: Record<string, string> = { RSD: 'RS', EUR: 'HR', BAM: 'BA' }
-          additionalParams.cardholder_country_code = countryCodeMap[currency.toUpperCase()] || 'RS'
+          const fallbackCountry = countryCodeMap[currency.toUpperCase()] || 'RS'
+          additionalParams.cardholder_country_code = fallbackCountry
+          additionalParams.cardholder_country = fallbackCountry
         }
 
         // Add success_url and cancel_url (API v1.6)
