@@ -167,53 +167,38 @@ export interface CorvusPayWebhookPayload {
 }
 
 /**
- * CorvusPay payment status response (from status API)
+ * CorvusPay /status API response, parsed from the <trans-status> XML
+ * envelope per Integration Manual §6.3.11. Fields are named to match the
+ * XML tags (dashed → camelCase). Only a handful are documented here; the
+ * endpoint returns more, but we keep this interface narrow to what the
+ * adapter actually writes to the transaction row.
  */
 export interface CorvusPayStatusResponse {
-  /**
-   * Order number
-   */
-  order_number: string
-
-  /**
-   * CorvusPay transaction ID
-   */
-  transaction_id: string
-
-  /**
-   * Payment status
-   */
-  status: 'approved' | 'declined' | 'pending' | 'voided' | 'refunded'
-
-  /**
-   * Amount
-   */
-  amount: string
-
-  /**
-   * Currency
-   */
-  currency: string
-
-  /**
-   * Approval code
-   */
-  approval_code?: string
-
-  /**
-   * Response code
-   */
-  response_code?: string
-
-  /**
-   * Card masked PAN
-   */
-  masked_pan?: string
-
-  /**
-   * Card brand (visa, mastercard, etc.)
-   */
-  card_brand?: string
+  orderNumber: string
+  /** Amount in minor units (integer cents per XML). */
+  transactionAmount: number
+  transactionDateAndTime: string
+  /** e.g. 'completed', 'authorized', 'partially_completed', 'declined', 'voided'. */
+  status: string
+  responseMessage: string
+  /** 0 = approved, any other value = declined (§5 Response codes). */
+  responseCode: number
+  /** Numeric ISO 4217 (e.g. '978' for EUR, '941' for RSD). */
+  currencyCode: string
+  /** Card scheme — 'visa' | 'master' | 'maestro' | 'amex' | 'diners' | 'discover' | 'jcb' | 'dina'. */
+  ccType?: string
+  /** Masked PAN like '4000001xxxx0000'. */
+  cardDetails?: string
+  /** Bank Retrieval Reference Number (RRN). Adapter persists this as trans_id. */
+  referenceNumber?: string
+  approvalCode?: string
+  acquirerCode?: number
+  transactionType?: number
+  installmentsNumber?: number | null
+  cardholderName?: string
+  cardholderSurname?: string
+  cardholderCountry?: string
+  cardholderEmail?: string
 }
 
 /**

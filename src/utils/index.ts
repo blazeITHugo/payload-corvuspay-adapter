@@ -1,5 +1,12 @@
 export { PaymentError } from './errors'
-export { calculateSignature, verifySignature, buildCheckoutParams } from './signature'
+export { asTransactionDoc } from './casts'
+export {
+  calculateSignature,
+  calculateSha1Hash,
+  verifySignature,
+  buildCheckoutParams,
+} from './signature'
+export { createCorvusPayDispatcher } from './tls'
 export {
   CORVUSPAY_CHECKOUT_URL,
   CORVUSPAY_CHECKOUT_URL_TEST,
@@ -9,13 +16,16 @@ export {
   getApiUrl,
   formatAmount,
   buildCartDescription,
+  getNumericCurrencyCode,
   getPaymentStatus,
   buildCheckoutRedirectUrl,
   buildPostRedirectUrl,
 } from './api'
+export { resolveCustomerId } from './resolveCustomerId'
+// NOTE: MOCK_STORE_ID / MOCK_SECRET_KEY are *not* part of the public
+// barrel anymore (audit P1). Internal callers that still need them —
+// tests, primarily — import from './mock' directly.
 export {
-  MOCK_STORE_ID,
-  MOCK_SECRET_KEY,
   isMockMode,
   isMockTransactionId,
   generateMockTransId,

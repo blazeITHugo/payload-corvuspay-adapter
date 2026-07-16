@@ -2,11 +2,23 @@ import type {
   PaymentAdapterArgs,
   PaymentAdapterClientArgs,
 } from '@payloadcms/plugin-ecommerce/types'
+import type { Currency } from 'payload-payment-shared'
 
 /**
  * Supported CorvusPay languages
  */
 export type CorvusPayLanguage = 'sr' | 'en' | 'hr' | 'sl' | 'de' | 'it'
+
+/**
+ * Supported CorvusPay currencies (ISO 4217), narrowed from the shared
+ * `Currency` superset in `payload-payment-shared`. CorvusPay is currently
+ * RSD-only on the merchant accounts we use — the adapter also explicitly
+ * rejects non-RSD at runtime in `initiatePayment` for defence in depth.
+ *
+ * Using `Extract<Currency, ...>` keeps the union structurally compatible
+ * with the shared `Currency` type used by carts / orders / invoices.
+ */
+export type CorvusPayCurrency = Extract<Currency, 'RSD'>
 
 /**
  * Server-side CorvusPay adapter configuration

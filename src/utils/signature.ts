@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'crypto'
+import { createHash, createHmac, timingSafeEqual } from 'crypto'
 
 /**
  * Calculate HMAC-SHA256 signature for CorvusPay
@@ -25,6 +25,17 @@ export function calculateSignature(params: Record<string, string>, secretKey: st
   hmac.update(dataToSign, 'utf8')
 
   return hmac.digest('hex')
+}
+
+/**
+ * Calculate SHA-1 hex digest for CorvusPay Management API endpoints.
+ * Per Integration Manual §4.1.10 the `hash` param for /status is:
+ *   SHA1(key + order_number + store_id + currency_code + timestamp + version)
+ * Other Management API endpoints use a different concatenation — callers
+ * build the input string and pass it in.
+ */
+export function calculateSha1Hash(data: string): string {
+  return createHash('sha1').update(data, 'utf8').digest('hex')
 }
 
 /**

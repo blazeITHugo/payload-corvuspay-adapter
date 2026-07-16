@@ -141,12 +141,15 @@ describe('mock utilities', () => {
 
   it('creates mock status response', () => {
     const status = createMockStatusResponse('ORD-1', 5000, 'RSD')
-    expect(status.order_number).toBe('ORD-1')
-    expect(status.status).toBe('approved')
-    expect(status.amount).toBe('5000.00')
-    expect(status.currency).toBe('RSD')
-    expect(status.approval_code).toBe('MOCK-APPROVAL')
-    expect(status.masked_pan).toBe('************1234')
+    expect(status.orderNumber).toBe('ORD-1')
+    expect(status.status).toBe('completed')
+    expect(status.transactionAmount).toBe(5000)
+    expect(status.currencyCode).toBe('941')
+    expect(status.approvalCode).toBe('MOCK-APPROVAL')
+    expect(status.cardDetails).toBe('400000xxxx0000')
+    expect(status.ccType).toBe('visa')
+    expect(status.responseCode).toBe(0)
+    expect(status.referenceNumber).toMatch(/^MOCK-RRN-/)
   })
 })
 
@@ -186,6 +189,38 @@ describe('buildCartDescription', () => {
 
 // ---------- getPaymentStatus (network) ----------
 
+import { Agent } from 'undici'
+
+const mockDispatcher = new Agent()
+
+const SUCCESS_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<trans-status>
+  <order-number>ORD-1</order-number>
+  <transaction-amount>50000</transaction-amount>
+  <transaction-date-and-time>20260416071419</transaction-date-and-time>
+  <status>completed</status>
+  <response-message>approved</response-message>
+  <response-code>0</response-code>
+  <currency-code>941</currency-code>
+  <cc-type>visa</cc-type>
+  <card-details>400000xxxx0000</card-details>
+  <reference-number>000006702920</reference-number>
+  <approval-code>A12345</approval-code>
+  <acquirer-code>13</acquirer-code>
+  <transaction-type>0</transaction-type>
+  <installments-number></installments-number>
+  <cardholder-name>Hugo</cardholder-name>
+  <cardholder-surname>Blaze</cardholder-surname>
+  <cardholder-country>Serbia</cardholder-country>
+  <cardholder-email>hugo@blazeit.sk</cardholder-email>
+</trans-status>`
+
+const ILLEGAL_OPERATION_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<errors>
+  <description>Illegal operation</description>
+  <action>partial_complete</action>
+</errors>`
+
 describe('getPaymentStatus', () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>
 
@@ -194,24 +229,54 @@ describe('getPaymentStatus', () => {
     vi.restoreAllMocks()
   })
 
-  it('returns status on success', async () => {
-    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          order_number: 'ORD-1',
-          status: 'approved',
-          amount: '500.00',
-          currency: 'RSD',
-          approval_code: 'A1',
-          response_code: '00',
+  it('parses a valid <trans-status> XML response into the expected shape', async () => {
+    fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response(SUCCESS_XML, {
+          status: 200,
+          headers: { 'Content-Type': 'application/xml' },
         }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
+      )
+
+    const result = await getPaymentStatus(
+      'store',
+      'secret',
+      'ORD-1',
+      'RSD',
+      true,
+      mockDispatcher,
     )
 
-    const result = await getPaymentStatus('store', 'secret', 'ORD-1', true)
-    expect(result.status).toBe('approved')
-    expect(result.approval_code).toBe('A1')
+    expect(result.orderNumber).toBe('ORD-1')
+    expect(result.status).toBe('completed')
+    expect(result.responseCode).toBe(0)
+    expect(result.ccType).toBe('visa')
+    expect(result.cardDetails).toBe('400000xxxx0000')
+    expect(result.referenceNumber).toBe('000006702920')
+    expect(result.approvalCode).toBe('A12345')
+    expect(result.acquirerCode).toBe(13)
+    expect(result.currencyCode).toBe('941')
+  })
+
+  it('POSTs form-urlencoded body with SHA-1 hash + numeric currency_code', async () => {
+    fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(SUCCESS_XML, { status: 200 }))
+
+    await getPaymentStatus('store', 'secret', 'ORD-1', 'EUR', true, mockDispatcher)
+
+    const [, init] = fetchSpy.mock.calls[0] ?? []
+    expect((init as RequestInit)?.method).toBe('POST')
+    const headers = (init as RequestInit)?.headers as Record<string, string>
+    expect(headers['Content-Type']).toBe('application/x-www-form-urlencoded')
+    const body = (init as RequestInit)?.body as URLSearchParams
+    expect(body.get('store_id')).toBe('store')
+    expect(body.get('order_number')).toBe('ORD-1')
+    expect(body.get('currency_code')).toBe('978')
+    expect(body.get('version')).toBe('1.6')
+    expect(body.get('hash')).toMatch(/^[0-9a-f]{40}$/)
+    expect(body.get('timestamp')).toMatch(/^\d{14}$/)
   })
 
   it('throws PaymentError on HTTP error', async () => {
@@ -219,47 +284,56 @@ describe('getPaymentStatus', () => {
       new Response('Server Error', { status: 500, statusText: 'Internal Server Error' }),
     )
 
-    await expect(getPaymentStatus('store', 'secret', 'ORD-1', true)).rejects.toThrow(PaymentError)
+    await expect(
+      getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
+    ).rejects.toThrow(PaymentError)
   })
 
-  it('throws PaymentError on API error response', async () => {
-    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({ error: 'NOT_FOUND', error_message: 'Order not found' }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    )
+  it('throws PaymentError on <errors> envelope (§6.4.2 Illegal operation)', async () => {
+    fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(ILLEGAL_OPERATION_XML, { status: 200 }))
 
-    await expect(getPaymentStatus('store', 'secret', 'ORD-1', true)).rejects.toThrow(
-      /Order not found/,
-    )
+    await expect(
+      getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
+    ).rejects.toThrow(/Illegal operation/)
+  })
+
+  it('throws when XML lacks a <trans-status> root', async () => {
+    fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('<?xml version="1.0"?><whatever/>', { status: 200 }))
+
+    await expect(
+      getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
+    ).rejects.toThrow(/missing <trans-status>/)
   })
 
   it('throws on network timeout (AbortError)', async () => {
     const abort = new DOMException('signal timed out', 'AbortError')
     fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(abort)
 
-    await expect(getPaymentStatus('store', 'secret', 'ORD-1', true)).rejects.toThrow(
-      /timed out/,
-    )
+    await expect(
+      getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
+    ).rejects.toThrow(/timed out/)
   })
 
   it('uses test URL in test mode', async () => {
-    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ status: 'approved' }), { status: 200 }),
-    )
+    fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(SUCCESS_XML, { status: 200 }))
 
-    await getPaymentStatus('store', 'secret', 'ORD-1', true)
+    await getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher)
     const calledUrl = fetchSpy.mock.calls[0]?.[0] as string
     expect(calledUrl).toContain('testcps.corvus.hr')
   })
 
   it('uses production URL when not in test mode', async () => {
-    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ status: 'approved' }), { status: 200 }),
-    )
+    fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(SUCCESS_XML, { status: 200 }))
 
-    await getPaymentStatus('store', 'secret', 'ORD-1', false)
+    await getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', false, mockDispatcher)
     const calledUrl = fetchSpy.mock.calls[0]?.[0] as string
     expect(calledUrl).toContain('cps.corvus.hr')
   })
@@ -267,20 +341,36 @@ describe('getPaymentStatus', () => {
 
 // ---------- PaymentError ----------
 
-describe('PaymentError', () => {
+describe('PaymentError (shared)', () => {
   it('has correct name', () => {
     const err = new PaymentError('test')
     expect(err.name).toBe('PaymentError')
     expect(err).toBeInstanceOf(Error)
   })
 
-  it('stores cause', () => {
+  it('exposes `.code` directly for Sentry grouping (stable)', () => {
     const err = new PaymentError('fail', { code: 'TIMEOUT' })
-    expect(err.cause).toEqual({ code: 'TIMEOUT' })
+    expect(err.code).toBe('TIMEOUT')
   })
 
-  it('plainMessage extracts message from JSON', () => {
+  it('exposes `.details` for dynamic payload (never in grouping)', () => {
+    const err = new PaymentError('fail', { code: 'TIMEOUT', details: { orderNumber: 'ORD-1' } })
+    expect(err.details).toEqual({ orderNumber: 'ORD-1' })
+  })
+
+  it('`.message` is a plain string (NOT JSON-stringified)', () => {
+    const err = new PaymentError('human-readable message', { code: 'X' })
+    expect(err.message).toBe('human-readable message')
+  })
+
+  it('plainMessage mirrors message for back-compat', () => {
     const err = new PaymentError('human-readable message')
     expect(err.plainMessage).toBe('human-readable message')
+  })
+
+  it('propagates cause (ES2022 Error.cause) when provided', () => {
+    const original = new Error('network')
+    const err = new PaymentError('wrapped', { cause: original })
+    expect(err.cause).toBe(original)
   })
 })
