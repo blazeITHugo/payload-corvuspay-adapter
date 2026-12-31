@@ -1,6 +1,6 @@
 {
   "name": "payload-corvuspay-adapter",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "CorvusPay payment gateway adapter for PayloadCMS ecommerce plugin",
   "type": "module",
   "main": "./dist/index.js",
@@ -8,25 +8,42 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     },
     "./client": {
-      "types": "./dist/client.d.ts",
-      "import": "./dist/client.js",
-      "require": "./dist/client.cjs"
+      "import": {
+        "types": "./dist/client.d.ts",
+        "default": "./dist/client.js"
+      },
+      "require": {
+        "types": "./dist/client.d.cts",
+        "default": "./dist/client.cjs"
+      }
     },
     "./refund": {
-      "types": "./dist/refund.d.ts",
-      "import": "./dist/refund.js",
-      "require": "./dist/refund.cjs"
+      "import": {
+        "types": "./dist/refund.d.ts",
+        "default": "./dist/refund.js"
+      },
+      "require": {
+        "types": "./dist/refund.d.cts",
+        "default": "./dist/refund.cjs"
+      }
     }
   },
   "scripts": {
-    "build": "tsup",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsup",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "pnpm build && pnpm test",
+    "test:e2e": "tsx --test e2e/stock.test.ts"
   },
   "keywords": [
     "payload",
@@ -37,12 +54,14 @@
     "serbia",
     "rsd"
   ],
-  "author": "blaze IT s.r.o. <info@blazeit.sk>",
+  "author": "blaze IT s.r.o.",
   "license": "MIT",
   "files": [
     "dist",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "docs"
   ],
   "repository": {
     "type": "git",
@@ -53,18 +72,33 @@
   },
   "homepage": "https://github.com/blazeITHugo/payload-corvuspay-adapter#readme",
   "peerDependencies": {
-    "@payloadcms/plugin-ecommerce": "^3.81.0",
-    "payload": "^3.81.0",
-    "payload-payment-shared": "^0.1.0"
+    "@payloadcms/db-postgres": "^3.90.0",
+    "@payloadcms/plugin-ecommerce": "^3.90.0",
+    "payload": "^3.90.0",
+    "payload-payment-shared": "^0.3.0"
   },
   "devDependencies": {
+    "@payloadcms/db-postgres": "3.97.0",
+    "@payloadcms/plugin-ecommerce": "3.97.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "payload": "3.97.0",
+    "payload-payment-shared": "^0.3.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.2.9",
     "tsup": "^8.5.1",
+    "tsx": "^4.22.4",
     "typescript": "^5.9.3",
-    "vitest": "3.2.7",
-    "payload-payment-shared": "^0.1.0"
+    "vitest": "3.2.7"
   },
   "dependencies": {
-    "fast-xml-parser": "^4.5.0",
+    "fast-xml-parser": "^5.0.0",
     "undici": "^6.27.0"
-  }
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "sideEffects": false,
+  "packageManager": "pnpm@11.18.0"
 }
