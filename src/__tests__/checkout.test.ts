@@ -432,3 +432,33 @@ it('accepts a return signed without language', async () => {
   await expect(confirm({ language: undefined, signature: calculateSignature(fields, credentials.secretKey) }))
     .resolves.toMatchObject({ status: 'paid' })
 })
+
+it.each([{ city: 'x'.repeat(100000) }, { city: ['bad'] }, 'bad', []])(
+  'refuses invalid shipping address before creating a payment',
+  async (shippingAddress) => {
+    const { data, start, payload } = fixture()
+    Object.assign(data, { shippingAddress })
+    await expect(start()).rejects.toMatchObject({ code: 'INVALID_SHIPPING_ADDRESS' })
+    expect(payload.create).not.toHaveBeenCalled()
+  },
+)
+
+it('applies order field limits at checkout and flags legacy address problems without losing payment', async () => {
+  const { data, start, payload, confirm, finalizeOrder, tx } = fixture()
+  const city = { type: 'text', name: 'city', maxLength: 3 }
+  const group = { name: 'shippingAddress', type: 'group', flattenedFields: [city] }
+  Object.assign(payload, { collections: { orders: { config: { flattenedFields: [group] } } } })
+  await expect(start()).rejects.toMatchObject({ code: 'INVALID_SHIPPING_ADDRESS' })
+  Object.assign(data, { shippingAddress: { city: ' ABC ', unknown: 'discard' } })
+  await start()
+  expect(tx.corvuspay.snapshot.shippingAddress).toEqual({ city: 'ABC' })
+  city.maxLength = 2
+  await expect(confirm()).resolves.toMatchObject({ status: 'paid' })
+  expect(finalizeOrder).toHaveBeenCalledWith(expect.objectContaining({
+    orderData: expect.objectContaining({ shippingAddress: undefined }),
+  }))
+  expect(tx.corvuspay.addressReview).toBe(true)
+  expect(payload.logger.error).toHaveBeenCalledWith(expect.objectContaining({
+    orderNumber: tx.corvuspay.orderNumber,
+  }), expect.stringMatching(/address/i))
+})

@@ -252,6 +252,23 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     }
     return { start, verify, buyer, cart, product }
   }
+  await t.test('oversized addresses fail before payment and legacy addresses cannot block settlement', async () => {
+    const { buyer, start } = await fixture()
+    const shippingAddress = { city: 'x'.repeat(100000) }
+    const invalid = await call('initiate', { ...buyer, shippingAddress })
+    assert.ok(invalid.status >= 400)
+    const { id, notify } = await start()
+    const tx = await payload.findByID({ collection: 'transactions', id, depth: 0 })
+    await payload.update({
+      collection: 'transactions', id,
+      data: { corvuspay: { snapshot: { ...tx.corvuspay.snapshot, shippingAddress } } },
+    })
+    assert.equal((await notify()).status, 200)
+    const paid = await payload.findByID({ collection: 'transactions', id, depth: 0 })
+    assert.ok(paid.order)
+    assert.equal(paid.corvuspay.addressReview, true)
+    assert.equal(paid.status, 'succeeded')
+  })
   await t.test('signed webhook alone settles paid lines across cart edits', async () => {
     const { start, verify, product, cart } = await fixture()
     const { notify, proof, payment } = await start()

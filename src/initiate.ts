@@ -1,3 +1,4 @@
+import { shippingAddress } from './address'
 import { randomBytes } from 'node:crypto'
 import type { PaymentAdapter } from '@payloadcms/plugin-ecommerce/types'
 import {
@@ -35,6 +36,7 @@ export const initiate =
     const expected = options.expectedCurrency ?? req.data?.expectedCurrency
     if (data.currency !== 'RSD' || (expected != null && expected !== 'RSD'))
       throw new PaymentError('Invalid or stale currency')
+    const address = await shippingAddress(req, config.slugs.orders, data.shippingAddress)
     const customerId = await resolveCustomerId(req, customerEmail, {
       customersSlug: config.slugMap?.customers ?? customersSlug,
     })
@@ -91,7 +93,7 @@ export const initiate =
           currency: 'RSD',
           subtotalCents: lines.subtotalMinor,
           billingAddress: data.billingAddress,
-          shippingAddress: data.shippingAddress,
+          shippingAddress: address,
         }
         await config.validateCart?.(ctx)
         const discount = config.resolveDiscountCents
@@ -136,7 +138,7 @@ export const initiate =
               storeId: config.storeId,
               test: config.testMode,
               mock: config.mock,
-              snapshot: { ...lines, discount, shipping, shippingAddress: data.shippingAddress },
+              snapshot: { ...lines, discount, shipping, shippingAddress: address },
             },
           },
         })

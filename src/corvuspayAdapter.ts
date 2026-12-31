@@ -17,6 +17,7 @@ export function corvuspayAdapter(options: CorvusPayAdapterArgs) {
     { name: 'test', type: 'checkbox' },
     { name: 'mock', type: 'checkbox' },
     { name: 'snapshot', type: 'json' },
+    { name: 'addressReview', type: 'checkbox' },
     { name: 'duplicateOrder', type: 'number' },
     { name: 'status', type: 'text' },
     { name: 'transId', type: 'text' },

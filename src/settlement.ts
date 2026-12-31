@@ -9,6 +9,7 @@ import {
   withPaymentLock,
   type TransactionLine,
 } from 'payload-payment-shared'
+import { shippingAddress } from './address'
 import type { Settings } from './settings'
 import { validReference, verifyCharge, type Proof } from './verification'
 
@@ -310,6 +311,13 @@ export async function settle(
         return reuse(tx.id, orderID, 'paid')
       }
       const data = orderData(tx)
+      try {
+        data.shippingAddress = await shippingAddress(req, orders, data.shippingAddress)
+      } catch {
+        data.shippingAddress = undefined
+        Object.assign(corvuspay, { addressReview: true })
+        payload.logger.error({ orderNumber, transactionID: tx.id }, 'Paid order needs shipping address review')
+      }
       const order = plugin
         ? await plugin.finalizeOrder({ transactionID: tx.id, orderData: data })
         : await finalizeCallback(config, req, tx, data)
