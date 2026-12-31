@@ -1,0 +1,24 @@
+# Local verification and release order
+
+Use Node 24, pnpm 11.18, OpenSSL and an isolated PostgreSQL 17 database. The fixture generates a short-lived self-signed PFX and intercepts fetch in-process. It imports the built package and exercises Payload's REST handlers, including the signed form, browser return, status checks, stock confirmation, duplicate handling, deleted carts, server reconciliation, variants and rollback. Deliberate invalid requests and an injected write failure generate error logs.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm exec tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck docs/payload.config.ts e2e/stock.test.ts
+export CORVUSPAY_E2E_PORT=55432
+docker run --rm -d --name corvuspay-stock-e2e \
+  -p "127.0.0.1:$CORVUSPAY_E2E_PORT:5432" \
+  -e POSTGRES_PASSWORD=fixture -e POSTGRES_DB=corvuspay_e2e postgres:17
+docker exec corvuspay-stock-e2e pg_isready -U postgres -d corvuspay_e2e
+# Wait until PostgreSQL accepts connections.
+pnpm test:e2e
+docker stop corvuspay-stock-e2e
+npm pack --dry-run
+```
+
+Choose a free loopback port. Schema synchronization changes the disposable database. CI pins Payload 3.97.0. The same integration suite also passed locally against 3.90.0. The simulation does not establish gateway compatibility. Complete the [merchant checks](../README.md#not-verified-against-the-live-gateway) in an isolated sandbox.
+
+Publish shared 0.3.0 first. The adapter lockfile uses the integrity of its locally built pnpm archive. Before publication, reviewers can use a temporary pnpm override pointing at that tarball in a disposable copy. Keep local overrides out of the committed lockfile. Once shared is on the registry, verify its integrity and repeat the frozen install in a clean environment. Review any integrity changes. Configure npm publishing credentials and provenance permissions before using the release workflow. The release tag must match the package version.

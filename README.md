@@ -1,316 +1,138 @@
 # payload-corvuspay-adapter
 
-[![npm version](https://img.shields.io/npm/v/payload-corvuspay-adapter.svg)](https://www.npmjs.com/package/payload-corvuspay-adapter)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+Hosted CorvusPay card payments for the unpatched Payload ecommerce plugin. **RSD only, immediate sale.** The adapter supplies the checkout POST form, browser return, webhook and server-side reconciliation. The storefront starts payment and follows a URL. No custom routes are required.
 
-CorvusPay payment gateway adapter for the [PayloadCMS](https://payloadcms.com/) ecommerce plugin.
+[Example Payload config](docs/payload.config.ts) · [Migration from 0.4.0](CHANGELOG.md) · [Testing and release](docs/testing.md)
 
-[CorvusPay](https://www.corvuspay.com/) is a Croatian gateway that processes card payments across Serbia, Croatia and Slovenia. This adapter wires CorvusPay into `@payloadcms/plugin-ecommerce`, persists transactions, enforces server-side pricing, supports full and partial refunds via the Management API (mTLS + SHA1) and ships a built-in mock mode for local dev.
+## Install and configure
 
-## Current version
+Use Node 22.13 or newer, matching versions of `payload`, `@payloadcms/plugin-ecommerce` and `@payloadcms/db-postgres` in `^3.90.0`, PostgreSQL with transactions enabled, positive numeric IDs and the stock inventory field. Configure RSD with two decimals.
 
-`0.4.0` (per `package.json`).
-
-## Installation
-
-```bash
-pnpm add payload-corvuspay-adapter
+```sh
+pnpm add payload-corvuspay-adapter@^0.5.0 payload-payment-shared@^0.3.0
 ```
 
-## Peer dependencies
+Add the following payment method to `ecommercePlugin({ payments: { paymentMethods: [payment] }, ... })`. Set Payload's `serverURL` to the public HTTPS origin. Apply your Payload schema migration before accepting payments.
 
-```jsonc
-{
-  "@payloadcms/plugin-ecommerce": "^3.81.0",
-  "payload": "^3.81.0",
-  "payload-payment-shared": "^0.1.0"
-}
-```
-
-Hard runtime deps `fast-xml-parser` (refund response parsing) and `undici` (mTLS dispatcher) are declared on this package.
-
-## Shared payment runtime
-
-The adapter consumes `payload-payment-shared` (commit `0cd6307e`). The shared package owns:
-
-| Symbol from `payload-payment-shared` | Used here for                                                                                              |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `PaymentError`                       | Single error class — re-exported as `corvuspayAdapter`'s public `PaymentError`. `instanceof` works across all four payment adapters. |
-| `resolveCustomerId(req, email)`      | Default-secure customer resolution (no email lookup for guests).                                            |
-| `resolvePaymentMode` / `isMockSignatureValue` | Standardised mock-mode detection used by both initiate/confirm and refund.                         |
-| `createCache` / `consoleLogger`      | Available for FK caches / structured logging if added in future.                                            |
-
-## Quick start
-
-### Server
-
-```typescript
-// payload.config.ts
-import { buildConfig } from 'payload'
-import { ecommercePlugin } from '@payloadcms/plugin-ecommerce'
+```ts
 import { corvuspayAdapter } from 'payload-corvuspay-adapter'
 
-export default buildConfig({
-  plugins: [
-    ecommercePlugin({
-      payments: {
-        paymentMethods: [
-          corvuspayAdapter({
-            storeId: process.env.CORVUSPAY_STORE_ID!,
-            secretKey: process.env.CORVUSPAY_SECRET_KEY!,
-            certificateBase64: process.env.CORVUSPAY_CERT_BASE64,
-            certificatePassword: process.env.CORVUSPAY_CERT_PASSWORD,
-            testMode: process.env.NODE_ENV !== 'production',
-            lang: 'sr',
-          }),
-        ],
-      },
-    }),
-  ],
+const payment = corvuspayAdapter({
+  storeId: process.env.CORVUSPAY_STORE_ID!,
+  secretKey: process.env.CORVUSPAY_SECRET_KEY!,
+  certificateBase64: process.env.CORVUSPAY_CERTIFICATE_BASE64!,
+  certificatePassword: process.env.CORVUSPAY_CERTIFICATE_PASSWORD!,
+  testMode: true,
 })
 ```
 
-### Client
+**Set `testMode` explicitly. Omitting it selects live payments.** Use separate test credentials, database and inventory. Test orders decrement stock. Obtain the store credentials and password-protected client PFX from your merchant setup. Supply the entire binary PFX encoded as base64. Keep credentials server-side. Invalid certificate configuration throws at startup. Live initiation and confirmation both refuse to proceed without the client certificate.
 
-```typescript
-// providers.tsx
-import { EcommerceProvider } from '@payloadcms/plugin-ecommerce/client/react'
-import { corvuspayAdapterClient } from 'payload-corvuspay-adapter/client'
+Configure these public URLs on the merchant account, replacing the example origin and any custom API prefix. Enable server notifications even when using browser returns.
 
-export function Providers({ children }) {
-  return (
-    <EcommerceProvider
-      paymentMethods={[corvuspayAdapterClient({ label: 'Karticom (CorvusPay)' })]}
-    >
-      {children}
-    </EcommerceProvider>
-  )
-}
+| Purpose | URL |
+| --- | --- |
+| Success | `https://shop.example.com/api/payments/corvuspay/return` |
+| Cancel | `https://shop.example.com/api/payments/corvuspay/cancel` |
+| Webhook | `https://shop.example.com/api/payments/corvuspay/webhook` |
+
+| Mode | Checkout POST | Management API base |
+| --- | --- | --- |
+| Sandbox | `https://wallet.test.corvuspay.com/checkout/` | `https://testcps.corvus.hr/` |
+| Live | `https://wallet.corvuspay.com/checkout/` | `https://cps.corvus.hr/` |
+
+## Start payment
+
+For guest carts keep the secret returned when creating the cart. This example assumes a displayed total of 29.98 RSD.
+
+```ts
+const response = await fetch('/api/payments/corvuspay/initiate', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    cartID: cart.id, secret: cart.secret, customerEmail,
+    billingAddress, shippingAddress,
+    corvuspay: { expectedCurrency: 'RSD', totalCents: 2998 },
+  }),
+})
+if (!response.ok) throw new Error('Refresh checkout and try again')
+const { redirect } = await response.json()
+window.location.assign(redirect)
 ```
 
-### Environment variables
+With the ecommerce React provider, register `corvuspayAdapterClient({ label: 'Card' })` from `payload-corvuspay-adapter/client`. Pass the checkout fields via `initiatePayment('corvuspay', { additionalData })`. The provider supplies the cart ID and guest secret.
 
-```env
-CORVUSPAY_STORE_ID=your-store-id
-CORVUSPAY_SECRET_KEY=your-secret-key
-# Optional but required for status API + refunds:
-CORVUSPAY_CERT_BASE64=base64-encoded-pfx
-CORVUSPAY_CERT_PASSWORD=your-pfx-password
+### Pricing and configuration
+
+All catalog, snapshot, order, transaction and hook amounts use **integer minor units** (100 per RSD). The plugin passes billing address, cart, currency, customer email and shipping address. The adapter re-reads the authorized cart, checks current product or variant prices, quantities, stock and subtotal, then records the priced lines, shipping address, discount and shipping in `transactions.corvuspay.snapshot`. The stock `items` field holds the product, variant and quantity used for inventory. Guests remain unlinked to customer accounts.
+
+- `validateCart(ctx)` may throw to stop checkout. The exported `CheckoutContext` includes the request, cart, customer ID, currency, addresses and `subtotalCents`.
+- `resolveDiscountCents(ctx)` returns a discount between zero and the goods subtotal. `resolveShippingCents({ ...ctx, goodsTotalCents })` returns a non-negative shipping charge. Both default to zero and may be async. Revalidate selections from `ctx.req.data` on your server. Client amounts never set these values.
+- The total must be positive. Optional `corvuspay.totalCents`, `corvuspay.expectedCurrency`, top-level `expectedCurrency` and legacy `pricing.grandTotal` (major units) only assert what the checkout displayed.
+- `lang` defaults to `sr`. `serverUrl` overrides Payload's `serverURL`, with `NEXT_PUBLIC_SERVER_URL` as a final fallback. HTTP is allowed in sandbox. `successUrl` and `cancelUrl` override the default browser URLs. A custom success page must forward the signed fields to the return endpoint.
+- `slugMap` accepts the plugin's collection map. Match your actual carts, customers, orders, products, variants and transactions slugs in both configurations, including collection overrides. Keep the default group fields when using `groupOverrides`. The default `label` is CorvusPay.
+- For an isolated sandbox without a certificate, opt into `testMode: true, skipSandboxStatus: true`. Signed returns in this mode lack an independent amount check. For offline simulation use `testMode: true, mode: 'mock'` without a certificate. This generates a signed local return with the configured `locale` query value (default `rs`). Shared's production guard requires `ALLOW_MOCK_PAYMENTS=1`. Mock mode and the sandbox bypass are forbidden in live mode.
+- `payment.close()` closes the reusable status dispatcher on shutdown. Status requests time out after 30 seconds.
+
+## Routes and settlement
+
+Paths are relative to `/api/payments/corvuspay` with the default API prefix.
+
+| Method and path | Contract |
+| --- | --- |
+| POST `/initiate` | Stock plugin route. Returns `redirect`, `orderNumber`, `transactionID` and `message`. |
+| POST `/start` | Available only with renamed carts. Use instead of stock initiation, which reads the literal carts collection before calling the adapter. Same JSON checkout body. Use `validateCart` for custom product validation. |
+| GET `/redirect` | Follow the returned URL unchanged. It carries a signed checkout token. The server builds the form for the exact checkout URL selected by mode. |
+| GET or POST `/return` | Signed `order_number`, `approval_code`, `language`, `signature`. GET displays a message. POST accepts JSON or URL-encoded fields and returns only `{ status: 'paid' \| 'duplicate' }`. |
+| GET `/cancel` | Informational only. Leaves payment state unchanged. |
+| POST `/webhook` | JSON or URL-encoded string fields. Requires `order_number`, `transaction_id`, `status`, `response_code`, `amount` (major units), `currency` and `signature`. Signs all fields except the signature. A settled charge gets HTTP 200 and `{ "status": "OK" }`. |
+| POST `/confirm-order` | Stock plugin route. Send the signed return fields plus the same cart and buyer credentials. Requires a readable cart. Calls `finalizeOrder` once and returns the canonical order and transaction IDs, status and message. |
+
+Invalid callback signatures receive 403 on adapter routes. Unverified, declined, ambiguous or failed settlements receive 503 and stay available for investigation. The stock plugin handles its own errors. A failure response is insufficient evidence to charge again. Redact callback URLs, bodies and checkout tokens from logs.
+
+The adapter checks signatures before lookup and re-queries `/status` with mutual TLS. It requires the same order number, amount in minor units, currency code 941, a zero response code and a recognized sale status. It rechecks the transaction under a PostgreSQL cart lock. The plugin finalizes stock confirmation. Other paths atomically write the order, transaction, cart purchase timestamp when present, and inventory. A deleted cart can still settle from the snapshot. Retain the products, variants and payment records while charges are outstanding.
+
+A second paid attempt on the same cart is marked succeeded with `corvuspay.duplicateOrder`, without another order or inventory change. Set `onDuplicatePayment(info, { req })` to record a refund review in your database. The callback runs inside the transaction. Make it idempotent and avoid transferring money there. `info.gatewayTransactionId` is the merchant order number used for refunds. The default handler logs an error. Monitor duplicate rows even when using a custom handler.
+
+### Missed notifications
+
+The webhook can settle without the buyer returning. If neither callback arrives, run the server-only recovery method for outstanding references from a trusted job. The package does not schedule jobs. Reconciliation always requires a certificate.
+
+```ts
+import { createLocalReq } from 'payload'
+
+const req = await createLocalReq({}, payload)
+await payment.reconcile(req, transaction.corvuspay.orderNumber)
 ```
 
-## Configuration
-
-### `corvuspayAdapter(config)`
-
-| Option                | Type                  | Default       | Description                                                                                                                                                                          |
-| --------------------- | --------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `storeId`             | `string`              | **required**  | CorvusPay Store ID from the Merchant Portal.                                                                                                                                         |
-| `secretKey`           | `string`              | **required**  | CorvusPay Secret Key for HMAC-SHA256 (checkout) and SHA1 (refund) signatures.                                                                                                        |
-| `certificateBase64`   | `string`              | optional      | Base64-encoded PFX bundle for the CorvusPay-issued client certificate. Required for the success-URL status API call AND for refunds. **Bundle yourself — see [Certificate bundling](#certificate-bundling).** |
-| `certificatePassword` | `string`              | optional      | Password for the PFX bundle.                                                                                                                                                          |
-| `testMode`            | `boolean`             | `false`       | Routes traffic to `test-checkout.corvuspay.com` / `test-cps.corvuspay.com` (sandbox).                                                                                                |
-| `lang`                | `CorvusPayLanguage`   | `'sr'`        | Checkout page language. One of `sr`, `en`, `hr`, `sl`, `de`, `it`.                                                                                                                   |
-| `requireComplete`     | `boolean`             | `false`       | Two-phase auth + capture mode.                                                                                                                                                        |
-| `label`               | `string`              | `'CorvusPay'` | Admin label.                                                                                                                                                                          |
-| `serverUrl`           | `string`              | env / `localhost:3000` | Base URL for return redirects. Falls back to `process.env.NEXT_PUBLIC_SERVER_URL`.                                                                                          |
-| `successUrl`          | `string`              | derived       | Overrides the success URL set in the Merchant Portal (API v1.6 feature). Default: `${serverUrl}/${locale}/checkout/confirm-order`.                                                    |
-| `cancelUrl`           | `string`              | derived       | Overrides the cancel URL set in the Merchant Portal. Default: `${serverUrl}/${locale}/checkout/cancel`.                                                                              |
-| `locale`              | `string`              | `'rs'`        | Next.js locale segment used in derived success/cancel URLs (separate from `lang`).                                                                                                   |
-| `groupOverrides`      | `{ fields?, admin? }` | —             | Override the `corvuspay` group on the `transactions` collection.                                                                                                                     |
-
-### `corvuspayAdapterClient(config)`
-
-| Option  | Type     | Default       | Description                              |
-| ------- | -------- | ------------- | ---------------------------------------- |
-| `label` | `string` | `'CorvusPay'` | Display label inside `EcommerceProvider`. |
-
-## Currency support
-
-Currently **only `RSD` (Serbian Dinar)** is supported — `initiatePayment` throws `PaymentError('CorvusPay adapter only supports RSD currency.')` for anything else. CorvusPay itself supports more currencies; widening the adapter is a deliberate future change.
-
-## Certificate bundling
-
-CorvusPay's Management API endpoints (`/refund`, `/partial_refund`, `/checkout-status` per Integration Manual §4.1.10) require **mutual TLS** with a client certificate issued by Corvus Pay d.o.o.
-
-The flow is:
-
-1. Generate a CSR + private key (`private.key`) on your side.
-2. Send the CSR to CorvusPay (Ivana on the CorvusPay side).
-3. Ivana sends back `cert.crt.pem` (the signed cert), but the adapter expects a `.p12` (PFX) bundle. Bundle it locally:
-
-   ```bash
-   openssl pkcs12 -export \
-     -in cert.crt.pem \
-     -inkey private.key \
-     -out cert.p12 \
-     -name <alias>
-   ```
-
-4. Base64-encode the PFX and pass it via `certificateBase64`:
-
-   ```bash
-   base64 -w0 cert.p12
-   ```
-
-5. Pass the export password as `certificatePassword`.
-
-### Fail-closed policy
-
-If `certificateBase64` + `certificatePassword` are configured but the dispatcher cannot be built (bad password, malformed PFX, etc.), the adapter throws `PaymentError('CORVUSPAY_CERT_INVALID')` at factory time. The previous behaviour (log a `console.warn` and continue) silently skipped the success-URL status API call and confirmed orders using only URL params — bypassing the very check the certificate exists for.
-
-If you intentionally run without a cert (mock-mode / dev), leave both options unset. The adapter then skips the status call with an info log.
-
-## Runtime behaviour
-
-### `initiatePayment` (success path)
-
-1. Validates `currency === 'RSD'`, `customerEmail` and `cart.subtotal`. Throws `PaymentError` otherwise.
-2. Resolves customer via `resolveCustomerId(req, email)` — auth user or `null` for guests.
-3. Recomputes the total server-side: `max(0, subtotalCents − discountCents) + shippingCents`. Difference vs. client `pricing.grandTotal > 1 unit` → structured `payload.logger.warn`; the **server** total is what gets persisted and signed.
-4. Creates the `transactions` row with `status: 'pending'`, `req` threaded so the multi-tenant `assignTenantFromCurrency` hook reads `x-tenant-id` (commit `40502ef1`). Persists subtotal/discount/shipping/grand total/freeShipping plus addresses, OSS data, invoice type, tax number.
-5. Generates `orderNumber = '${epoch}-${transactionId}'` — the timestamp prefix avoids CorvusPay test-env "already processed" errors after local DB resets (CorvusPay test env remembers order numbers permanently).
-6. Builds checkout params (HMAC-SHA256 signature) with cardholder pre-fill from the shipping address, mandatory `cardholder_country_code` + `cardholder_country` (P1 fix from commit `f45867cc`), `success_url` + `cancel_url`. CorvusPay requires POST, so the redirect URL is an intermediate route that renders an auto-submit form (`buildPostRedirectUrl`).
-7. Mock mode → fabricates redirect, persists `corvuspay.transId = 'MOCK-…'`.
-8. On failure: marks the transaction `failed` with `overrideAccess: true` and re-throws as `PaymentError`.
-
-### `confirmOrder` (success path)
-
-1. Looks up the transaction by `corvuspay.orderNumber`. Throws `PaymentError('Transaction not found')` if missing.
-2. **Idempotency** — if `transaction.order` is already linked, returns it.
-3. **Concurrency guard** — atomically sets `corvuspay.confirming = true`, re-checks `.order`. CorvusPay drives both a server-to-server notification AND a browser redirect to `success_url` for the same transaction; both can land here within milliseconds. Without the guard the order is double-booked. (Same pattern Comgate uses.)
-4. Verifies the `success_url` signature (`approval_code` + `language` + `order_number`, per Integration Manual §3.4.1.1) using the shared constant-time `verifySignature` helper. Missing `approval_code` → `PaymentError('APPROVAL_CODE_MISSING')`. Bad signature → `PaymentError('SIGNATURE_INVALID')`.
-5. Calls `getPaymentStatus` (§4.1.10) over the mTLS dispatcher to fetch `cardDetails`, `ccType`, `referenceNumber`, `responseCode`. If no dispatcher is configured the call is **skipped** with an info log; if it errors the order still completes with whatever's in the URL.
-6. Builds order items with currency-specific prices (`priceInRSD`, `salePriceInRSD`), creates the order with `overrideAccess: true` (webhook has no user/tenant session), passes through OSS VAT data, marks the cart `purchasedAt`, updates the transaction with `status: 'succeeded'` and the `corvuspay.{status, approvalCode, maskedPan, cardBrand, transId, responseCode, confirming: false}` group.
-
-### Customer linking — never `req.user.id`
-
-`confirmOrder` always uses the customer stored on the transaction during `initiatePayment`. It does **not** fall back to `req.user?.id` — the shopper returning to `success_url` may not be the same browser session (shared computer, stale cookie, email click from a different browser). Guest checkouts stay guest; the order keeps `customerEmail`.
+Monitor pending rows, failed callbacks and the payment reference in settlement logs. A failed adapter settlement attempts to preserve the verified gateway verdict after rollback. Stock confirmation owns its outer transaction and logs failures. Investigate unknown or closed states with the merchant before changing payment records.
 
 ## Refunds
 
-```typescript
-import { refundPayment, partialRefundPayment } from 'payload-corvuspay-adapter/refund'
-import type { RefundConfig, RefundResult } from 'payload-corvuspay-adapter/refund'
+```ts
+import { partialRefundPayment } from 'payload-corvuspay-adapter/refund'
 
-const config: RefundConfig = {
-  storeId: process.env.CORVUSPAY_STORE_ID!,
-  secretKey: process.env.CORVUSPAY_SECRET_KEY!,
-  certificateBase64: process.env.CORVUSPAY_CERT_BASE64,
-  certificatePassword: process.env.CORVUSPAY_CERT_PASSWORD,
-  currency: 'RSD',
-  testMode: process.env.NODE_ENV !== 'production',
-}
-
-const result: RefundResult = await refundPayment(config, orderNumber, amount)
-
-if (!result.success) {
-  console.error(result.error)
-}
+const result = await partialRefundPayment(
+  { storeId, secretKey, certificateBase64, certificatePassword, testMode: transaction.corvuspay.test },
+  transaction.corvuspay.orderNumber,
+  10.01,
+)
 ```
 
-Implementation notes (commit `8616402f`):
+`refundPayment` and `partialRefundPayment` accept **major RSD units** for compatibility with 0.4. Both require the original store, explicit boolean `testMode` and a PFX or caller-owned mTLS `dispatcher`. Internally created agents are closed after each call. There is no mock refund or automatic retry.
 
-- `POST /refund` (full) or `/partial_refund`, `application/x-www-form-urlencoded`, `application/xml` response parsed via `fast-xml-parser`.
-- **mTLS via undici Agent**: pass a pre-built `dispatcher` (preferred — share the adapter factory's dispatcher), or pass `certificateBase64` + `certificatePassword` and one will be built per call. **Without either, the call throws `PaymentError('REFUND_MTLS_MISSING')` — fail closed.** The old behaviour (no cert ⇒ plain HTTPS) blew up at the TLS handshake against real CorvusPay with a cryptic network error.
-- **SHA1 hash** over `secretKey + order_number + store_id + currency_code + timestamp + version` (numeric currency code resolved via `getNumericCurrencyCode`). The old refund code used HMAC-SHA256 + JSON; do not regress.
-- 30-second timeout via `AbortController`. `AbortError` → `PaymentError('REFUND_TIMEOUT')`. Other network errors → `PaymentError('REFUND_NETWORK_ERROR', { cause })`.
-- Mock mode (resolved via `resolvePaymentMode` from the shared package) returns `{ success: true, refundId: 'mock-…' }` without hitting the network.
+- A confirmed refund returns `{ success: true }` and optionally `refundId` from the gateway approval code.
+- An explicit refusal returns `{ success: false, error }`.
+- Local validation failures throw `PaymentError` with `details.outcome === 'not_sent'`.
+- Network errors, the 30-second timeout, non-2xx HTTP and ambiguous responses throw with `details.outcome === 'unknown'`. **Keep the refund pending and reconcile in the portal before retrying.** Maintain a durable refund ledger. These helpers do not update Payload.
 
-## Webhook
+## Not verified against the live gateway
 
-CorvusPay posts async notifications to the merchant's configured webhook URL:
+Tests use simulated gateway replies. Confirm these assumptions with your merchant account before taking real payments.
 
-```
-POST https://yourdomain.com/api/payments/corvuspay/webhook
-```
+- Both environments' URLs, v1.6 checkout form fields, 32-character hexadecimal references, country fallback `RS`, success/cancel URL overrides, card authentication and the signed return field set.
+- Webhook availability, delivery method, all-string field encoding, sorted key/value HMAC-SHA256, decimal amount, notification statuses, HTTP acknowledgement and retry policy.
+- PFX acceptance, UTC timestamps, SHA-1 input order, XML field names, minor-unit status amount, numeric currency, order echo and response codes. The adapter treats `approved`, `authorized` and `completed` as sales with code 0 or 00. Holds, partial completion and unknown states need investigation.
+- Full `/refund` and partial `/partial_refund` paths, amount semantics, use of the status-style hash, refusal envelopes, approval-code meaning and duplicate-refund behavior.
 
-Verify the signature with the exported `verifySignature(params, signature, secretKey)` (constant-time compare with length guard) and call `confirmOrder` — the idempotency + concurrency guards already protect against duplicates from the parallel browser redirect.
-
-## Transaction `corvuspay` group
-
-Persisted on the `transactions` collection (visible when `paymentMethod === 'corvuspay'`):
-
-| Field          | Type   | Description                              |
-| -------------- | ------ | ---------------------------------------- |
-| `orderNumber`  | `text` | Internal order reference (`epoch-txid`). |
-| `transId`      | `text` | CorvusPay transaction id.                |
-| `status`       | `text` | Last seen status (`approved` etc.).      |
-| `approvalCode` | `text` | Bank approval code.                      |
-| `responseCode` | `text` | Response code (`0`/`00` = success).      |
-| `maskedPan`    | `text` | Masked card number from status API.      |
-| `cardBrand`    | `text` | Card brand (Visa / Mastercard / …).      |
-
-Internal field: `confirming` (concurrency flag set during order creation).
-
-Override via `groupOverrides.fields`.
-
-## Mock mode
-
-Activated automatically when `storeId` and `secretKey` match the documented mock literals (audit P1: do **not** import `MOCK_STORE_ID` / `MOCK_SECRET_KEY` from the public API — they are intentionally kept private). For tests inside this package that need them, import from `./utils/mock`. Set `PAYMENT_MOCK_MODE=true` (or `mode: 'mock'` on refund config) in production code.
-
-In mock mode:
-
-- No real API calls — checkout redirects to a synthesised URL that pretends to come back from CorvusPay.
-- Mock signature short-circuits verification.
-- `confirmOrder` returns mock card details from `createMockStatusResponse`.
-- Refunds short-circuit to `{ success: true, refundId: 'mock-…' }`.
-
-## TypeScript surface
-
-```typescript
-import { corvuspayAdapter } from 'payload-corvuspay-adapter'
-import { corvuspayAdapterClient } from 'payload-corvuspay-adapter/client'
-import { refundPayment, partialRefundPayment } from 'payload-corvuspay-adapter/refund'
-import type {
-  CorvusPayAdapterArgs,
-  CorvusPayAdapterClientArgs,
-  CorvusPayLanguage,
-  CorvusPayCheckoutRequest,
-  CorvusPayCallbackParams,
-  CorvusPayWebhookPayload,
-  CorvusPayStatusResponse,
-  CorvusPayPaymentRequest,
-  InitiatePaymentReturnType,
-  ConfirmOrderReturnType,
-} from 'payload-corvuspay-adapter'
-import type { RefundResult, RefundConfig } from 'payload-corvuspay-adapter/refund'
-```
-
-Plus the re-exported utilities for advanced use: `PaymentError`, `calculateSignature`, `verifySignature`, `buildCheckoutParams`, `CORVUSPAY_CHECKOUT_URL`, `CORVUSPAY_CHECKOUT_URL_TEST`, `CORVUSPAY_API_URL`, `CORVUSPAY_API_URL_TEST`, `getCheckoutUrl`, `getApiUrl`, `formatAmount`, `buildCartDescription`, `getPaymentStatus`, `buildCheckoutRedirectUrl`, `isMockMode`, `isMockTransactionId`.
-
-## Recent changes
-
-| Commit     | Change                                                                                                                                       |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `8616402f` | P0 — refund via mTLS + SHA1 (was HMAC-SHA256 + JSON, would never authenticate). P0 — concurrency guard on `confirmOrder` (matches Comgate). P1 — fail-closed if certificate is configured but dispatcher build fails. |
-| `0105f837` | Rewrite `getPaymentStatus` per Integration Manual §4.1.10.                                                                                   |
-| `c7abdb2e` | Persist `transId` + `responseCode` from the success-URL status fetch.                                                                        |
-| `f45867cc` | Send both `cardholder_country_code` and `cardholder_country` to CorvusPay (validation + form prefill).                                       |
-| `3a08ce28` | Use the correct CorvusPay parameter name for country prefill.                                                                                |
-| `40502ef1` | Pass `req` to transaction create so the tenant hook can read `x-tenant-id`.                                                                  |
-| `f7df6fdb` | `overrideAccess` on `confirmOrder` (matches Comgate).                                                                                        |
-| `5573aa7b` | Link transactions to customer via email lookup (now in shared package).                                                                      |
-| `e59d0409` | `crypto.timingSafeEqual` for signatures + always validate tenant.                                                                            |
-| `b830dbeb` | Use `PaymentError` in refund for structured error handling.                                                                                  |
-| `438dad07` | Prefix order numbers with timestamp to avoid test-env conflicts.                                                                             |
-| `441c8951` | Publish `0.3.0` alongside Comgate `0.3.0` and COD `0.1.0`.                                                                                   |
-| `2209d361` | Convert to ESM-first (`type: module`).                                                                                                       |
-| `5533b8a1` | Replace `Record` casts with shared utilities.                                                                                                |
-
-## Getting CorvusPay credentials
-
-1. Register at the [CorvusPay Merchant Portal](https://merchant.corvuspay.com) (production) or [Test Portal](https://test-merchant.corvuspay.com).
-2. Complete merchant verification.
-3. Note your Store ID + Secret Key.
-4. For the Management API: send Ivana a CSR + your account details, receive `cert.crt.pem`, [bundle into PFX](#certificate-bundling), upload to your secrets store.
-5. Configure success / cancel / webhook URLs in the portal.
-
-## License
-
-MIT © [blaze IT s.r.o.](https://www.blazeit.sk/)
-
-## Links
-
-- [CorvusPay documentation](https://cps.corvuspay.com/documentation/)
-- [Test merchant portal](https://test-merchant.corvuspay.com)
-- [PayloadCMS ecommerce plugin](https://payloadcms.com/docs/ecommerce/overview)
+MIT
