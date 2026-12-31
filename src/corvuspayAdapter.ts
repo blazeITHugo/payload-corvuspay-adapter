@@ -42,6 +42,7 @@ export function corvuspayAdapter(options: CorvusPayAdapterArgs) {
     async confirmOrder(plugin) {
       const proof = authenticate(config, plugin.data, 'return')
       const result = await settle(config, plugin.req, proof, plugin)
+      if (!('orderID' in result)) throw new Error('Payment not confirmed')
       return {
         ...result,
         message: result.status === 'duplicate' ? 'Duplicate payment received' : 'Payment confirmed',

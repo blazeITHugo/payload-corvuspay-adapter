@@ -110,7 +110,7 @@ export interface CorvusPayCallbackParams {
   /**
    * Language code
    */
-  language: string
+  language?: string
 
   /**
    * Bank approval code (present only for successful transactions)
@@ -130,7 +130,7 @@ export interface CorvusPayWebhookPayload {
   /**
    * CorvusPay transaction ID
    */
-  transaction_id: string
+  transaction_id?: string | number
 
   /**
    * Payment status: approved, declined, voided, partially_refunded, refunded
@@ -140,17 +140,17 @@ export interface CorvusPayWebhookPayload {
   /**
    * Approval code (for approved transactions)
    */
-  approval_code?: string
+  approval_code?: string | null
 
   /**
    * Response code
    */
-  response_code: string
+  response_code?: string | number
 
   /**
    * Amount
    */
-  amount: string
+  amount: string | number
 
   /**
    * Currency

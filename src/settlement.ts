@@ -215,8 +215,8 @@ export async function settle(
     const first = await lookup(config, req, orderNumber, plugin)
     const cartId = first.corvuspay.cartId
     verdict = await verifyCharge(config, proof, first.amount)
-    verified = first
-    const corvuspay = verdict
+    if (verdict.outcome === 'paid') verified = first
+    const { outcome, ...corvuspay } = verdict
     return await withPaymentLock(payload, req, 'corvuspay:cart:' + cartId, async () => {
       const tx = (await payload.findByID({
         collection,
@@ -242,6 +242,10 @@ export async function settle(
       if (tx.order) {
         if (tx.status !== 'succeeded') throw unavailable()
         return reuse(tx.id, requireNumericId(tx.order), 'paid')
+      }
+      if (outcome !== 'paid') {
+        if (tx.status === 'pending') await update({ status: outcome, corvuspay })
+        return { status: outcome, transactionID: tx.id }
       }
       const duplicate = tx.corvuspay.duplicateOrder
       if (tx.status !== 'pending' && !duplicate) throw unavailable()
@@ -329,7 +333,7 @@ export async function settle(
     // Stock confirm owns its outer transaction and must roll it back itself.
     if (!plugin && verified && verdict && !req.transactionID) {
       const first = verified
-      const corvuspay = verdict
+      const { outcome: _outcome, ...corvuspay } = verdict
       try {
         await withPaymentLock(
           payload,

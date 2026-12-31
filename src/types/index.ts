@@ -30,6 +30,7 @@ export interface InitiatePaymentReturnType {
  * Return type from confirmOrder
  */
 export interface ConfirmOrderReturnType {
+  status: 'paid' | 'duplicate'
   message: string
   orderID: string | number
   transactionID: string | number

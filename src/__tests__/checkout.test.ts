@@ -389,3 +389,46 @@ it.each(['', '<status>partially_completed</status>', '<status>unknown</status>']
       .resolves.toMatchObject({ responseCode: '0' })
   },
 )
+
+it.each([5.1, '5.100', '5.1'])('accepts webhook amount %s and signs only strings', async (amount) => {
+  const { adapter, req, start, tx, payload } = fixture()
+  await start()
+  const fields = {
+    order_number: tx.corvuspay.orderNumber, currency: 'RSD', response_code: ' 000',
+    status: 'APPROVED', ...(typeof amount === 'string' ? { amount } : {}),
+  }
+  const signature = calculateSignature(fields, credentials.secretKey)
+  const handler = adapter.endpoints!.find((e) => e.path === '/webhook')!.handler
+  payload.create.mockResolvedValueOnce({ id: 8 })
+  const response = await handler(Object.assign(req, {
+    method: 'POST', headers: new Headers(),
+    json: async () => ({ ...fields, signature, amount, approval_code: null, test: true }),
+  }))
+  expect(response.status).toBe(200)
+  expect(tx.status).toBe('succeeded')
+})
+
+it.each(['declined', 'voided'])('acknowledges and records signed %s without creating an order', async (status) => {
+  const { adapter, req, start, tx, payload } = fixture()
+  await start()
+  const fields = {
+    order_number: tx.corvuspay.orderNumber, currency: 'RSD', amount: '5.10',
+    status, response_code: '05', transaction_id: 'charge',
+  }
+  const handler = adapter.endpoints!.find((e) => e.path === '/webhook')!.handler
+  const response = await handler(Object.assign(req, {
+    method: 'POST', headers: new Headers(),
+    json: async () => ({ ...fields, signature: calculateSignature(fields, credentials.secretKey) }),
+  }))
+  expect(response.status).toBe(200)
+  expect(tx).toMatchObject({ status: 'failed', corvuspay: { status, responseCode: '05', transId: 'charge' } })
+  expect(payload.db.updateOne).not.toHaveBeenCalled()
+})
+
+it('accepts a return signed without language', async () => {
+  const { start, confirm, tx } = fixture()
+  await start()
+  const fields = { order_number: tx.corvuspay.orderNumber, approval_code: 'ok' }
+  await expect(confirm({ language: undefined, signature: calculateSignature(fields, credentials.secretKey) }))
+    .resolves.toMatchObject({ status: 'paid' })
+})
