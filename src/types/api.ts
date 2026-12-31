@@ -48,6 +48,8 @@ export interface CorvusPayCheckoutRequest {
    * 'true' or 'false' as string
    */
   require_complete: 'true' | 'false'
+  success_url?: string
+  cancel_url?: string
 
   /**
    * Customer email (optional)
@@ -133,7 +135,7 @@ export interface CorvusPayWebhookPayload {
   /**
    * Payment status: approved, declined, voided, partially_refunded, refunded
    */
-  status: 'approved' | 'declined' | 'voided' | 'partially_refunded' | 'refunded'
+  status: string
 
   /**
    * Approval code (for approved transactions)
@@ -189,7 +191,7 @@ export interface CorvusPayStatusResponse {
   ccType?: string
   /** Masked PAN like '4000001xxxx0000'. */
   cardDetails?: string
-  /** Bank Retrieval Reference Number (RRN). Adapter persists this as trans_id. */
+  /** Bank Retrieval Reference Number (RRN). Stored as transId. */
   referenceNumber?: string
   approvalCode?: string
   acquirerCode?: number

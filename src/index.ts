@@ -10,6 +10,7 @@ export { corvuspayAdapter } from './corvuspayAdapter'
 // Types
 export type {
   CorvusPayAdapterArgs,
+  CheckoutContext,
   CorvusPayAdapterClientArgs,
   CorvusPayLanguage,
   CorvusPayCheckoutRequest,
@@ -25,14 +26,6 @@ export type {
 export { refundPayment, partialRefundPayment } from './refund'
 export type { RefundResult, RefundConfig } from './refund'
 
-// Utils (for advanced usage)
-//
-// NOTE: `MOCK_STORE_ID` / `MOCK_SECRET_KEY` are intentionally NOT
-// re-exported from the public API (audit P1). Consumers should switch
-// to the explicit `PAYMENT_MOCK_MODE=true` env flag (or an adapter
-// `mode: 'mock'` config option) instead of string-literal credentials.
-// Tests inside this package that still need the literals import them
-// directly from `./utils/mock`.
 export {
   PaymentError,
   calculateSignature,
@@ -51,3 +44,4 @@ export {
   isMockMode,
   isMockTransactionId,
 } from './utils'
+export { REFUND_REQUEST_TIMEOUT_MS } from './refund'

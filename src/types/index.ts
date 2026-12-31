@@ -1,6 +1,7 @@
 // Config types
 export type {
   CorvusPayAdapterArgs,
+  CheckoutContext,
   CorvusPayAdapterClientArgs,
   CorvusPayCurrency,
   CorvusPayLanguage,
@@ -20,7 +21,8 @@ export type {
  */
 export interface InitiatePaymentReturnType {
   message: string
-  redirect?: string
+  redirect: string
+  orderNumber: string
   transactionID: string | number
 }
 

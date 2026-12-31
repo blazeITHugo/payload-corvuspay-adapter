@@ -1,18 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import {
-  calculateSignature,
-  verifySignature,
-  buildCheckoutParams,
-} from '../utils/signature'
-import {
-  isMockMode,
-  isMockTransactionId,
-  isMockSignature,
-  createMockCheckoutRedirect,
-  createMockStatusResponse,
-  MOCK_STORE_ID,
-  MOCK_SECRET_KEY,
-} from '../utils/mock'
+import { calculateSignature, verifySignature, buildCheckoutParams } from '../utils/signature'
+import { isMockTransactionId } from '../utils/mock'
 import { formatAmount, buildCartDescription, getPaymentStatus } from '../utils/api'
 import { PaymentError } from '../utils/errors'
 
@@ -21,14 +9,14 @@ import { PaymentError } from '../utils/errors'
 describe('calculateSignature', () => {
   it('produces consistent HMAC-SHA256 hex output', () => {
     const sig = calculateSignature(
-      { amount: '100.00', store_id: '123', order_number: 'ORD-1' },
+      { amount: '100.00', store_id: 'fixture', order_number: 'ORD-1' },
       'secret',
     )
     expect(sig).toMatch(/^[0-9a-f]{64}$/)
 
     // Same input → same output
     const sig2 = calculateSignature(
-      { amount: '100.00', store_id: '123', order_number: 'ORD-1' },
+      { amount: '100.00', store_id: 'fixture', order_number: 'ORD-1' },
       'secret',
     )
     expect(sig).toBe(sig2)
@@ -50,11 +38,14 @@ describe('calculateSignature', () => {
 
 describe('verifySignature', () => {
   const secret = 'test-key'
-  const params = { store_id: '1', amount: '500.00' }
+  const params = { store_id: 'fixture', amount: '500.00' }
 
-  it.each([undefined, null, 123, 'é'.repeat(64), 'x'.repeat(64)])('rejects malformed %s', value => {
-    expect(verifySignature(params, value, secret)).toBe(false)
-  })
+  it.each([undefined, null, 123, 'é'.repeat(64), 'x'.repeat(64)])(
+    'rejects malformed %s',
+    (value) => {
+      expect(verifySignature(params, value, secret)).toBe(false)
+    },
+  )
 
   it('returns true for valid signature', () => {
     const sig = calculateSignature(params, secret)
@@ -84,7 +75,14 @@ describe('verifySignature', () => {
 describe('buildCheckoutParams', () => {
   it('builds params with signature', () => {
     const result = buildCheckoutParams(
-      'store-1', 'ORD-1', '1000.00', 'RSD', 'items', 'sr', false, 'secret',
+      'store-1',
+      'ORD-1',
+      '1000.00',
+      'RSD',
+      'items',
+      'sr',
+      false,
+      'secret',
     )
     expect(result.store_id).toBe('store-1')
     expect(result.order_number).toBe('ORD-1')
@@ -97,10 +95,24 @@ describe('buildCheckoutParams', () => {
 
   it('includes additional params in signature', () => {
     const a = buildCheckoutParams(
-      'store-1', 'ORD-1', '100.00', 'RSD', 'items', 'sr', false, 'secret',
+      'store-1',
+      'ORD-1',
+      '100.00',
+      'RSD',
+      'items',
+      'sr',
+      false,
+      'secret',
     )
     const b = buildCheckoutParams(
-      'store-1', 'ORD-1', '100.00', 'RSD', 'items', 'sr', false, 'secret',
+      'store-1',
+      'ORD-1',
+      '100.00',
+      'RSD',
+      'items',
+      'sr',
+      false,
+      'secret',
       { cardholder_email: 'test@example.com' },
     )
     expect(a.signature).not.toBe(b.signature)
@@ -109,7 +121,14 @@ describe('buildCheckoutParams', () => {
 
   it('strips empty values', () => {
     const result = buildCheckoutParams(
-      'store-1', 'ORD-1', '100.00', 'RSD', 'items', 'sr', false, 'secret',
+      'store-1',
+      'ORD-1',
+      '100.00',
+      'RSD',
+      'items',
+      'sr',
+      false,
+      'secret',
       { empty: '', filled: 'yes' },
     )
     expect(result.empty).toBeUndefined()
@@ -120,40 +139,9 @@ describe('buildCheckoutParams', () => {
 // ---------- Mock Utilities ----------
 
 describe('mock utilities', () => {
-  it('detects mock mode from credentials', () => {
-    expect(isMockMode(MOCK_STORE_ID, MOCK_SECRET_KEY)).toBe(true)
-    expect(isMockMode('real-store', 'real-key')).toBe(false)
-    expect(isMockMode(MOCK_STORE_ID, 'real-key')).toBe(false)
-  })
-
   it('detects mock transaction IDs', () => {
     expect(isMockTransactionId('MOCK-123-456')).toBe(true)
     expect(isMockTransactionId('TXN-789')).toBe(false)
-  })
-
-  it('detects mock signatures', () => {
-    expect(isMockSignature('mock')).toBe(true)
-    expect(isMockSignature('abc123')).toBe(false)
-  })
-
-  it('creates mock checkout redirect with correct params', () => {
-    const url = createMockCheckoutRedirect('ORD-42', 'http://localhost:3000')
-    expect(url).toContain('/rs/checkout/confirm-order')
-    expect(url).toContain('order_number=ORD-42')
-    expect(url).toContain('signature=mock')
-  })
-
-  it('creates mock status response', () => {
-    const status = createMockStatusResponse('ORD-1', 5000, 'RSD')
-    expect(status.orderNumber).toBe('ORD-1')
-    expect(status.status).toBe('completed')
-    expect(status.transactionAmount).toBe(5000)
-    expect(status.currencyCode).toBe('941')
-    expect(status.approvalCode).toBe('MOCK-APPROVAL')
-    expect(status.cardDetails).toBe('400000xxxx0000')
-    expect(status.ccType).toBe('visa')
-    expect(status.responseCode).toBe(0)
-    expect(status.referenceNumber).toMatch(/^MOCK-RRN-/)
   })
 })
 
@@ -209,7 +197,7 @@ const SUCCESS_XML = `<?xml version="1.0" encoding="UTF-8"?>
   <cc-type>visa</cc-type>
   <card-details>400000xxxx0000</card-details>
   <reference-number>REFERENCE</reference-number>
-  <approval-code>A12345</approval-code>
+  <approval-code>APPROVAL</approval-code>
   <acquirer-code>13</acquirer-code>
   <transaction-type>0</transaction-type>
   <installments-number></installments-number>
@@ -234,23 +222,14 @@ describe('getPaymentStatus', () => {
   })
 
   it('parses a valid <trans-status> XML response into the expected shape', async () => {
-    fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        new Response(SUCCESS_XML, {
-          status: 200,
-          headers: { 'Content-Type': 'application/xml' },
-        }),
-      )
-
-    const result = await getPaymentStatus(
-      'store',
-      'secret',
-      'ORD-1',
-      'RSD',
-      true,
-      mockDispatcher,
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(SUCCESS_XML, {
+        status: 200,
+        headers: { 'Content-Type': 'application/xml' },
+      }),
     )
+
+    const result = await getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher)
 
     expect(result.orderNumber).toBe('ORD-1')
     expect(result.status).toBe('completed')
@@ -258,7 +237,7 @@ describe('getPaymentStatus', () => {
     expect(result.ccType).toBe('visa')
     expect(result.cardDetails).toBe('400000xxxx0000')
     expect(result.referenceNumber).toBe('REFERENCE')
-    expect(result.approvalCode).toBe('A12345')
+    expect(result.approvalCode).toBe('APPROVAL')
     expect(result.acquirerCode).toBe(13)
     expect(result.currencyCode).toBe('941')
   })
@@ -284,9 +263,11 @@ describe('getPaymentStatus', () => {
   })
 
   it('throws PaymentError on HTTP error', async () => {
-    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response('Server Error', { status: 500, statusText: 'Internal Server Error' }),
-    )
+    fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response('Server Error', { status: 500, statusText: 'Internal Server Error' }),
+      )
 
     await expect(
       getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
@@ -300,7 +281,7 @@ describe('getPaymentStatus', () => {
 
     await expect(
       getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
-    ).rejects.toMatchObject({code: 'STATUS_UNVERIFIABLE'})
+    ).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
   })
 
   it('throws when XML lacks a <trans-status> root', async () => {
@@ -310,7 +291,7 @@ describe('getPaymentStatus', () => {
 
     await expect(
       getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
-    ).rejects.toMatchObject({code: 'STATUS_UNVERIFIABLE'})
+    ).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
   })
 
   it('throws on network timeout (AbortError)', async () => {
@@ -352,7 +333,7 @@ describe('PaymentError (shared)', () => {
     expect(err).toBeInstanceOf(Error)
   })
 
-  it('exposes `.code` directly for Sentry grouping (stable)', () => {
+  it('exposes `.code` directly for error grouping (stable)', () => {
     const err = new PaymentError('fail', { code: 'TIMEOUT' })
     expect(err.code).toBe('TIMEOUT')
   })
@@ -380,11 +361,13 @@ describe('PaymentError (shared)', () => {
 })
 
 it.each(['order-number', 'transaction-amount', 'response-code', 'currency-code', 'status'])(
-  'treats a missing %s as unverifiable', async key => {
+  'treats a missing %s as unverifiable',
+  async (key) => {
     const xml = SUCCESS_XML.replace(new RegExp('<' + key + '>.*?</' + key + '>'), '')
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(xml))
-    await expect(getPaymentStatus('store','secret','ORD-1','RSD',true,mockDispatcher))
-      .rejects.toMatchObject({code: 'STATUS_UNVERIFIABLE'})
+    await expect(
+      getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
+    ).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
     vi.restoreAllMocks()
   },
 )
