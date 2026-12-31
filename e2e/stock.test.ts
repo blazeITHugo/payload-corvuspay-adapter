@@ -1,0 +1,422 @@
+import { strict as assert } from 'node:assert'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { test } from 'node:test'
+import { buildConfig, getPayload, handleEndpoints, createLocalReq } from 'payload'
+import { postgresAdapter } from '@payloadcms/db-postgres'
+import { ecommercePlugin } from '@payloadcms/plugin-ecommerce'
+import { corvuspayAdapter } from 'payload-corvuspay-adapter'
+
+function certificate() {
+  const dir = mkdtempSync('node_modules/.fixture-')
+  try {
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-subj',
+        '/CN=fixture',
+        '-keyout',
+        dir + '/key',
+        '-out',
+        dir + '/cert',
+      ],
+      { stdio: 'ignore' },
+    )
+    return execFileSync('openssl', [
+      'pkcs12',
+      '-export',
+      '-passout',
+      'pass:fixture',
+      '-inkey',
+      dir + '/key',
+      '-in',
+      dir + '/cert',
+    ]).toString('base64')
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
+}
+
+test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
+  const port = process.env.CORVUSPAY_E2E_PORT
+  assert.ok(port && /^\d+$/.test(port), 'Set CORVUSPAY_E2E_PORT to a disposable database port')
+  process.env.PAYLOAD_TELEMETRY_DISABLED = '1'
+  const secretKey = randomUUID()
+  const duplicates: (number | string)[] = []
+  const adapter = corvuspayAdapter({
+    storeId: 'fixture',
+    secretKey,
+    testMode: true,
+    certificateBase64: certificate(),
+    certificatePassword: 'fixture',
+    onDuplicatePayment: (info) => {
+      duplicates.push(info.transactionId)
+    },
+  })
+  const sign = (fields: Record<string, string>) => {
+    const hmac = createHmac('sha256', secretKey)
+    for (const key of Object.keys(fields).sort()) hmac.update(key).update(fields[key])
+    return hmac.digest('hex')
+  }
+  const payments = new Map<string, { amount: number; status: string }>()
+  let calls = 0
+  const original = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, 'https://testcps.corvus.hr/status')
+    assert.ok(init && 'dispatcher' in init)
+    const fields = Object.fromEntries(init.body as URLSearchParams)
+    const { store_id, order_number, currency_code, version, timestamp, hash } = fields
+    assert.equal(store_id, 'fixture')
+    assert.equal(currency_code, '941')
+    assert.equal(version, '1.6')
+    assert.equal(
+      hash,
+      createHash('sha1')
+        .update(secretKey + order_number + store_id + currency_code + timestamp + version)
+        .digest('hex'),
+    )
+    calls++
+    const payment = payments.get(order_number)!
+    return new Response(`<trans-status><order-number>${order_number}</order-number>
+      <transaction-amount>${payment.amount}</transaction-amount><currency-code>941</currency-code>
+      <response-code>0</response-code><status>${payment.status}</status></trans-status>`)
+  }
+  t.after(async () => {
+    globalThis.fetch = original
+    await adapter.close()
+  })
+  // Older db-postgres versions retain the initial connectivity probe.
+  // Remember it so the disposable pool can drain after the final request.
+  let releaseProbe: (() => void) | undefined
+  const config = await buildConfig({
+    secret: randomUUID(),
+    serverURL: 'https://store.example',
+    typescript: { autoGenerate: false },
+    admin: { importMap: { autoGenerate: false } },
+    db: postgresAdapter({
+      pool: {
+        connectionString: 'postgres://postgres:fixture@127.0.0.1:' + port + '/corvuspay_e2e',
+        onConnect(client) {
+          releaseProbe ??= () => {
+            if ('release' in client && typeof client.release === 'function') client.release()
+          }
+        },
+      },
+      push: true,
+    }),
+    collections: [{ slug: 'users', auth: true, fields: [] }],
+    plugins: [
+      ecommercePlugin({
+        access: {
+          isAdmin: () => false,
+          adminOnlyFieldAccess: () => false,
+          adminOrPublishedStatus: () => ({ _status: { equals: 'published' } }),
+          isDocumentOwner: ({ req }) => (req.user ? { customer: { equals: req.user.id } } : false),
+        },
+        customers: { slug: 'users' },
+        products: true,
+        carts: { allowGuestCarts: true },
+        currencies: {
+          defaultCurrency: 'RSD',
+          supportedCurrencies: [
+            { code: 'RSD', label: 'Serbian dinar', decimals: 2, symbol: 'RSD' },
+          ],
+        },
+        payments: { paymentMethods: [adapter] },
+      }),
+    ],
+  })
+  const payload = await getPayload({ config })
+  t.after(async () => {
+    const pool = payload.db.pool
+    await payload.destroy()
+    if (pool.totalCount - pool.idleCount === 1) releaseProbe?.()
+    await pool.end()
+  })
+
+  const call = (path: string, data?: Record<string, unknown>, form = false) =>
+    handleEndpoints({
+      config,
+      request: new Request(
+        'https://store.example/api/payments/corvuspay/' + path,
+        data
+          ? {
+              method: 'POST',
+              headers: {
+                'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json',
+              },
+              body: form
+                ? new URLSearchParams(data as Record<string, string>).toString()
+                : JSON.stringify(data),
+            }
+          : {},
+      ),
+    })
+  const fixture = async () => {
+    const product = await payload.create({
+      collection: 'products',
+      data: {
+        inventory: 20,
+        priceInRSD: 1499,
+        priceInRSDEnabled: true,
+        _status: 'published',
+      },
+    })
+    const cart = await payload.create({
+      collection: 'carts',
+      data: {
+        currency: 'RSD',
+        items: [{ product: product.id, quantity: 2 }],
+      },
+    })
+    const buyer = { cartID: cart.id, secret: cart.secret, customerEmail: 'buyer@example.com' }
+    const start = async () => {
+      const response = await call('initiate', {
+        ...buyer,
+        shippingAddress: { city: 'Test City' },
+        discount: { calculatedAmount: 2997 },
+        shippingMethod: { cost: -100 },
+        corvuspay: { totalCents: 2998 },
+      })
+      assert.equal(response.status, 200)
+      const { redirect, orderNumber, transactionID: id } = await response.json()
+      const url = new URL(redirect)
+      assert.equal(url.pathname, '/api/payments/corvuspay/redirect')
+      const interstitial = await call('redirect' + url.search)
+      assert.equal(interstitial.status, 200)
+      const html = await interstitial.text()
+      assert.match(
+        html,
+        /<form method="post" action="https:\/\/wallet\.test\.corvuspay\.com\/checkout\/">/,
+      )
+      const { signature, ...fields } = Object.fromEntries(
+        Array.from(html.matchAll(/name="([^"]+)" value="([^"]*)"/g), (m) => [m[1], m[2]]),
+      )
+      assert.equal(signature, sign(fields))
+      assert.equal(fields.order_number, orderNumber)
+      assert.equal(fields.amount, '29.98')
+      assert.equal(fields.success_url, 'https://store.example/api/payments/corvuspay/return')
+      assert.equal((await call('redirect' + url.search + '&t=https://example.com')).status, 400)
+      const payment = { amount: 2998, status: 'completed' }
+      payments.set(orderNumber, payment)
+      const success = { approval_code: 'APPROVED', language: 'sr', order_number: orderNumber }
+      const proof = { ...success, signature: sign(success) }
+      const webhook = {
+        order_number: orderNumber,
+        transaction_id: randomUUID(),
+        amount: '29.98',
+        currency: 'RSD',
+        response_code: '00',
+        status: 'approved',
+        approval_code: 'APPROVED',
+      }
+      const notify = (signature = sign(webhook)) => call('webhook', { ...webhook, signature })
+      const browser = () => call('return', proof)
+      const stock = () => call('confirm-order', { ...buyer, ...proof })
+      return { proof, payment, orderNumber, id, notify, browser, stock }
+    }
+    const verify = async () => {
+      const txs = await payload.find({
+        collection: 'transactions',
+        depth: 0,
+        where: { 'corvuspay.cartId': { equals: cart.id } },
+      })
+      const orders = await payload.find({
+        collection: 'orders',
+        depth: 0,
+        where: { transactions: { in: txs.docs.map((tx) => tx.id) } },
+      })
+      assert.equal(orders.totalDocs, 1)
+      const order = orders.docs[0]
+      assert.equal(order.amount, 2998)
+      assert.equal(order.currency, 'RSD')
+      assert.equal(order.shippingAddress.city, 'Test City')
+      assert.equal(order.items.length, 1)
+      assert.equal(order.items[0].product, product.id)
+      assert.equal(order.items[0].quantity, 2)
+      assert.equal(
+        (await payload.findByID({ collection: 'products', id: product.id })).inventory,
+        18,
+      )
+      assert.equal(
+        txs.docs.filter((tx) => tx.order === order.id && tx.status === 'succeeded').length,
+        1,
+      )
+      return txs.docs
+    }
+    return { start, verify, buyer, cart, product }
+  }
+  await t.test('signed webhook alone settles paid lines across cart edits', async () => {
+    const { start, verify, product, cart } = await fixture()
+    const { notify, proof, payment } = await start()
+    const before = calls
+    assert.equal((await notify('bad')).status, 403)
+    assert.equal(calls, before)
+    payment.status = 'unknown'
+    assert.equal((await notify()).status, 503)
+    payment.status = 'completed'
+    payment.amount = 1
+    assert.equal((await notify()).status, 503)
+    payment.amount = 2998
+    await payload.update({
+      collection: 'carts',
+      id: cart.id,
+      data: { items: [{ product: product.id, quantity: 9 }] },
+    })
+    assert.deepEqual(await (await notify()).json(), { status: 'OK' })
+    assert.equal((await notify()).status, 200)
+    assert.ok((await payload.findByID({ collection: 'carts', id: cart.id })).purchasedAt)
+    assert.equal(
+      await (await call('return?' + new URLSearchParams(proof))).text(),
+      'Payment confirmed.',
+    )
+    await verify()
+  })
+  await t.test(
+    'stock confirm-order finalizes once, unsigned replay cannot see the order',
+    async () => {
+      const { start, verify, buyer } = await fixture()
+      const { stock, id, proof } = await start()
+      const response = await stock()
+      assert.equal(response.status, 200)
+      assert.equal((await response.json()).transactionID, id)
+      assert.equal((await stock()).status, 200)
+      const unsigned = await call('confirm-order', { ...buyer, order_number: proof.order_number })
+      assert.equal(unsigned.status, 500)
+      assert.doesNotMatch(await unsigned.text(), /customerEmail|orderID/)
+      await verify()
+    },
+  )
+  await t.test('browser return, webhook and second charge race on one cart', async () => {
+    const { start, verify } = await fixture()
+    const a = await start(),
+      b = await start()
+    const results = await Promise.all([a.notify(), a.browser(), b.notify(), a.stock()])
+    assert.deepEqual(
+      results.map((r) => r.status),
+      [200, 200, 200, 200],
+    )
+    const txs = await verify()
+    const duplicate = txs.find((tx) => tx.corvuspay.duplicateOrder)!
+    assert.equal(duplicate.order, null)
+    assert.equal(duplicate.status, 'succeeded')
+    assert.equal(duplicates.filter((id) => id === duplicate.id).length, 1)
+    assert.equal((await b.stock()).status, 200)
+    await verify()
+  })
+  await t.test('deleted cart still settles, a second payment is recorded for refund', async () => {
+    const { start, verify, cart } = await fixture()
+    const a = await start(),
+      b = await start()
+    await payload.delete({ collection: 'carts', id: cart.id })
+    assert.equal((await a.notify()).status, 200)
+    assert.deepEqual(await (await a.browser()).json(), { status: 'paid' })
+    assert.equal((await b.notify()).status, 200)
+    assert.deepEqual(await (await b.browser()).json(), { status: 'duplicate' })
+    const txs = await verify()
+    assert.equal(txs.find((tx) => tx.corvuspay.duplicateOrder)?.id, b.id)
+    assert.equal(duplicates.filter((id) => id === b.id).length, 1)
+  })
+  await t.test(
+    'server reconciliation recovers missing browser and webhook deliveries',
+    async () => {
+      const { start, verify } = await fixture()
+      const { orderNumber } = await start()
+      const req = await createLocalReq({}, payload)
+      assert.equal((await adapter.reconcile(req, orderNumber)).status, 'paid')
+      await verify()
+    },
+  )
+  await t.test('stock variant lines settle with the variant price and inventory', async () => {
+    const type = await payload.create({
+      collection: 'variantTypes',
+      data: { name: 'size', label: 'Size' },
+    })
+    const option = await payload.create({
+      collection: 'variantOptions',
+      data: {
+        variantType: type.id,
+        label: 'Medium',
+        value: 'medium',
+      },
+    })
+    const product = await payload.create({
+      collection: 'products',
+      data: {
+        variantTypes: [type.id],
+        enableVariants: true,
+        _status: 'published',
+      },
+    })
+    const variant = await payload.create({
+      collection: 'variants',
+      data: {
+        product: product.id,
+        options: [option.id],
+        priceInRSD: 450,
+        priceInRSDEnabled: true,
+        inventory: 10,
+        _status: 'published',
+      },
+    })
+    const cart = await payload.create({
+      collection: 'carts',
+      data: {
+        currency: 'RSD',
+        items: [{ product: product.id, variant: variant.id, quantity: 3 }],
+      },
+    })
+    const response = await call('initiate', {
+      cartID: cart.id,
+      secret: cart.secret,
+      customerEmail: 'buyer@example.com',
+    })
+    assert.equal(response.status, 200)
+    const { orderNumber, transactionID } = await response.json()
+    payments.set(orderNumber, { amount: 1350, status: 'authorized' })
+    const fields = { order_number: orderNumber, language: 'sr', approval_code: 'APPROVED' }
+    assert.deepEqual(
+      await (await call('return', { ...fields, signature: sign(fields) }, true)).json(),
+      { status: 'paid' },
+    )
+    const tx = await payload.findByID({ collection: 'transactions', id: transactionID, depth: 0 })
+    const order = await payload.findByID({ collection: 'orders', id: tx.order, depth: 0 })
+    assert.equal(order.items[0].variant, variant.id)
+    assert.equal((await payload.findByID({ collection: 'variants', id: variant.id })).inventory, 7)
+  })
+  await t.test(
+    'failed inventory write rolls back order and keeps the verified verdict for retry',
+    async () => {
+      const { start, verify, cart } = await fixture()
+      const { notify, id } = await start()
+      const originalUpdate = payload.db.updateOne
+      try {
+        payload.db.updateOne = async (args) => {
+          if (args.collection === 'products') throw new Error('injected inventory failure')
+          return originalUpdate.call(payload.db, args)
+        }
+        assert.equal((await notify()).status, 503)
+      } finally {
+        payload.db.updateOne = originalUpdate
+      }
+      const tx = await payload.findByID({ collection: 'transactions', id, depth: 0 })
+      assert.equal(tx.status, 'pending')
+      assert.equal(tx.corvuspay.status, 'completed')
+      assert.ok(!tx.order)
+      assert.ok(!(await payload.findByID({ collection: 'carts', id: cart.id })).purchasedAt)
+      assert.equal(
+        (await payload.find({ collection: 'orders', where: { transactions: { equals: id } } }))
+          .totalDocs,
+        0,
+      )
+      assert.equal((await notify()).status, 200)
+      await verify()
+    },
+  )
+})

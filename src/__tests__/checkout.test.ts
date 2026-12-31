@@ -1,0 +1,312 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import type { PayloadRequest } from 'payload'
+import type { CorvusPayAdapterArgs } from '../types'
+import { calculateSignature, corvuspayAdapter } from '../index'
+import { verifyCharge } from '../verification'
+import { settings } from '../settings'
+import type { Agent } from 'undici'
+
+const credentials = { storeId: 'fixture', secretKey: 'secret' }
+const sandbox = { ...credentials, testMode: true, skipSandboxStatus: true }
+
+function fixture(options: Partial<CorvusPayAdapterArgs> = {}) {
+  const config = { ...sandbox, ...options }
+  const adapter = corvuspayAdapter(config)
+  const product = { id: 5, priceInRSD: 255, inventory: 10 }
+  const cart = { id: 3, items: [{ product, quantity: 2 }], subtotal: 510, currency: 'RSD' }
+  const data = {
+    cart,
+    customerEmail: 'buyer@example.com',
+    currency: 'RSD',
+    shippingAddress: { city: 'City' },
+  }
+  const tx: Record<string, any> = {}
+  const payload = {
+    db: {
+      name: 'postgres',
+      sessions: { abc: { db: { execute: vi.fn() } } },
+      updateOne: vi.fn(async () => ({})),
+    },
+    config: { serverURL: 'https://shop.example.com', routes: { api: '/api' } },
+    logger: { error: vi.fn(), warn: vi.fn() },
+    findByID: vi.fn(async ({ collection }) =>
+      collection === (options.slugMap?.carts ?? 'carts') ? cart : tx,
+    ),
+    create: vi.fn(async ({ data }) => Object.assign(tx, structuredClone(data), { id: 7 })),
+    update: vi.fn(async ({ data }) =>
+      Object.assign(tx, { ...data, corvuspay: { ...tx.corvuspay, ...data.corvuspay } }),
+    ),
+    find: vi.fn(async ({ where }) => ({
+      docs: where.and?.some((key: object) => 'corvuspay.orderNumber' in key) ? [tx] : [],
+    })),
+  }
+  const req = { payload, transactionID: 'abc', query: {}, data: {} } as unknown as PayloadRequest
+  const start = async () =>
+    adapter.initiatePayment({
+      req,
+      data: data as never,
+      transactionsSlug: options.slugMap?.transactions ?? 'transactions',
+    })
+  const finalizeOrder = vi.fn(async () => ({ id: 9 }))
+  const signed = () => {
+    const fields = { order_number: tx.corvuspay.orderNumber, approval_code: 'ok', language: 'sr' }
+    return { ...fields, signature: calculateSignature(fields, config.secretKey) }
+  }
+  const confirm = (changes = {}) =>
+    adapter.confirmOrder({
+      req,
+      finalizeOrder,
+      data: { cartID: 3, customerEmail: data.customerEmail, ...signed(), ...changes },
+    })
+  const route = async (path: string, query: Record<string, string>) => {
+    const handler = adapter.endpoints!.find((e) => e.path === path && e.method === 'get')!.handler
+    return handler(Object.assign(req, { method: 'GET', query }))
+  }
+  return {
+    adapter,
+    req,
+    product,
+    payload,
+    cart,
+    data,
+    tx,
+    start,
+    confirm,
+    finalizeOrder,
+    route,
+    signed,
+  }
+}
+
+afterEach(() => vi.restoreAllMocks())
+
+it('re-reads with guest access, ignores client charges and writes stock inventory targets in minor units', async () => {
+  const { start, tx, req, payload, data } = fixture()
+  Object.assign(data, { discount: { calculatedAmount: 509 }, shippingMethod: { cost: 10 } })
+  req.data = { ...data }
+  const { redirect } = await start()
+  expect(payload.findByID).toHaveBeenCalledWith(
+    expect.objectContaining({ overrideAccess: false, req }),
+  )
+  expect(tx).toMatchObject({
+    amount: 510,
+    currency: 'RSD',
+    items: [{ product: 5, quantity: 2 }],
+    customer: null,
+    corvuspay: { snapshot: { subtotalMinor: 510, shipping: 0, discount: 0 } },
+  })
+  expect(redirect).not.toContain('buyer')
+})
+
+it('uses only server callbacks for shipping and discount and honors the displayed total', async () => {
+  const { req, tx, start } = fixture({
+    resolveDiscountCents: () => 10,
+    resolveShippingCents: async ({ goodsTotalCents }) => {
+      expect(goodsTotalCents).toBe(500)
+      return 40
+    },
+  })
+  req.data = { corvuspay: { totalCents: 1 } }
+  await expect(start()).rejects.toMatchObject({ code: 'CART_TOTAL_MISMATCH' })
+  req.data = { corvuspay: { totalCents: 540 } }
+  await start()
+  expect(tx.amount).toBe(540)
+})
+
+it.each([-1, 1.3, 511, NaN])('rejects invalid discount %s', async (value) => {
+  await expect(fixture({ resolveDiscountCents: () => value }).start()).rejects.toThrow()
+})
+
+it('rejects stale totals, currency, UUIDs, unavailable stock and changed catalog prices', async () => {
+  const { product, req, start, cart, data } = fixture()
+  req.data = { expectedCurrency: 'EUR' }
+  await expect(start()).rejects.toThrow()
+  req.data = {}
+  data.currency = 'EUR'
+  await expect(start()).rejects.toThrow()
+  data.currency = 'RSD'
+  product.inventory = 1
+  await expect(start()).rejects.toThrow()
+  product.inventory = 2
+  product.priceInRSD = 999
+  await expect(start()).rejects.toMatchObject({ code: 'CART_SUBTOTAL_STALE' })
+  Object.assign(product, { id: 'uuid' })
+  await expect(start()).rejects.toMatchObject({ code: 'INVALID_ID' })
+  Object.assign(cart, { id: 'uuid' })
+  await expect(start()).rejects.toMatchObject({ code: 'INVALID_ID' })
+})
+
+it('uses custom slugs and authenticated numeric customer IDs', async () => {
+  const { req, start, payload, tx, adapter } = fixture({
+    slugMap: { carts: 'baskets', transactions: 'charges', customers: 'buyers' },
+  })
+  Object.assign(req, { user: { id: 99, collection: 'buyers' } })
+  await start()
+  expect(tx.customer).toBe(99)
+  expect(payload.findByID).toHaveBeenCalledWith(expect.objectContaining({ collection: 'baskets' }))
+  expect(payload.create).toHaveBeenCalledWith(expect.objectContaining({ collection: 'charges' }))
+  expect(adapter.endpoints?.some((e) => e.path === '/start')).toBe(true)
+})
+
+it('freezes the paid lines and calls the plugin finalizer exactly once', async () => {
+  const { start, confirm, finalizeOrder, cart, data } = fixture()
+  await start()
+  cart.items[0].quantity = 10
+  data.shippingAddress.city = 'Changed'
+  expect(await confirm()).toEqual({
+    message: 'Payment confirmed',
+    status: 'paid',
+    transactionID: 7,
+    orderID: 9,
+  })
+  expect(finalizeOrder).toHaveBeenCalledTimes(1)
+  expect(finalizeOrder).toHaveBeenCalledWith({
+    transactionID: 7,
+    orderData: expect.objectContaining({
+      items: [{ product: 5, variant: undefined, quantity: 2 }],
+      amount: 510,
+      shippingAddress: { city: 'City' },
+    }),
+  })
+})
+
+it('checks signatures before lookup even on replay and binds stock confirmation to the buyer', async () => {
+  const { start, confirm, payload, tx, finalizeOrder } = fixture()
+  await start()
+  Object.assign(tx, { order: 9, status: 'succeeded' })
+  for (const signature of [undefined, 'mock', 'é'.repeat(64)])
+    await expect(confirm({ signature })).rejects.toMatchObject({ code: 'SIGNATURE_INVALID' })
+  expect(payload.find).not.toHaveBeenCalled()
+  await expect(confirm({ cartID: 8 })).rejects.toThrow()
+  await expect(confirm({ customerEmail: 'other@example.com' })).rejects.toThrow()
+  expect(finalizeOrder).not.toHaveBeenCalled()
+  expect(await confirm()).not.toHaveProperty('customerEmail')
+  expect(finalizeOrder).toHaveBeenCalledWith({ transactionID: 7, orderData: {} })
+})
+
+it('never settles an inconsistent snapshot or another payment method', async () => {
+  const { start, confirm, tx, finalizeOrder } = fixture()
+  await start()
+  tx.items[0].quantity = 3
+  await expect(confirm()).rejects.toThrow(/snapshot/)
+  tx.paymentMethod = 'other'
+  await expect(confirm()).rejects.toThrow(/unavailable/)
+  expect(finalizeOrder).not.toHaveBeenCalled()
+})
+
+it('adopts an order that already references the transaction', async () => {
+  const { start, confirm, payload, tx, finalizeOrder } = fixture()
+  await start()
+  payload.find
+    .mockResolvedValueOnce({ docs: [tx] })
+    .mockResolvedValueOnce({ docs: [] })
+    .mockResolvedValueOnce({ docs: [] })
+    .mockResolvedValueOnce({ docs: [{ id: 9, transactions: [7] }] })
+  await confirm()
+  expect(tx.order).toBe(9)
+  expect(finalizeOrder).toHaveBeenCalledWith({ transactionID: 7, orderData: {} })
+})
+
+it('records and reports a paid sibling even after cart deletion without decrementing inventory', async () => {
+  const report = vi.fn()
+  const { start, route, tx, payload, signed } = fixture({ onDuplicatePayment: report })
+  await start()
+  tx.cart = null
+  payload.find
+    .mockResolvedValueOnce({ docs: [tx] })
+    .mockResolvedValueOnce({ docs: [] })
+    .mockResolvedValueOnce({ docs: [{ id: 1, order: 9 }] })
+  const result = await route('/return', signed())
+  expect(await result.text()).toContain('Duplicate')
+  expect(report).toHaveBeenCalledWith(
+    expect.objectContaining({ transactionId: 7, sibling: { transactionId: 1, orderId: 9 } }),
+    expect.anything(),
+  )
+  expect(tx.corvuspay.duplicateOrder).toBe(9)
+  expect(tx.status).toBe('succeeded')
+  expect(tx.order).toBeUndefined()
+  expect(payload.db.updateOne).not.toHaveBeenCalled()
+})
+
+it('requires explicit sandbox opt-out and never skips live or server reconciliation checks', async () => {
+  expect(() => corvuspayAdapter({ ...credentials, skipSandboxStatus: true })).toThrow()
+  expect(() =>
+    corvuspayAdapter({ ...credentials, certificateBase64: 'bad', certificatePassword: 'bad' }),
+  ).toThrow()
+  const { start, adapter, req, tx, signed } = fixture()
+  await start()
+  await expect(adapter.reconcile(req, tx.corvuspay.orderNumber)).rejects.toMatchObject({
+    code: 'STATUS_UNVERIFIABLE',
+  })
+  tx.corvuspay.test = false
+  const live = corvuspayAdapter(credentials)
+  await expect(
+    live.confirmOrder({
+      req,
+      finalizeOrder: vi.fn(),
+      data: {
+        cartID: 3,
+        customerEmail: tx.customerEmail,
+        ...signed(),
+      },
+    }),
+  ).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
+  await expect(fixture({ skipSandboxStatus: false }).start()).rejects.toMatchObject({
+    code: 'STATUS_UNVERIFIABLE',
+  })
+})
+
+it('mock redirects use the configured locale and signed package return', async () => {
+  const { start, route } = fixture({ mode: 'mock', locale: 'de' })
+  const url = new URL((await start()).redirect)
+  expect(url.pathname).toBe('/api/payments/corvuspay/return')
+  expect(url.searchParams.get('locale')).toBe('de')
+  expect((await route('/return', Object.fromEntries(url.searchParams))).status).toBe(200)
+})
+
+it('interstitial rejects target overrides and escapes server-provided values', async () => {
+  const { start, route } = fixture({ successUrl: 'https://shop.example.com/?q="><script>' })
+  const fields = Object.fromEntries(new URL((await start()).redirect).searchParams)
+  for (const t of [
+    'https://evilcorvuspay.com',
+    'https://wallet.corvuspay.com@example.com',
+    'http://wallet.corvuspay.com',
+  ])
+    expect((await route('/redirect', { ...fields, t })).status).toBe(400)
+  expect((await route('/redirect', { ...fields, token: 'bad' })).status).toBe(400)
+  const result = await route('/redirect', fields)
+  expect(result.headers.get('Content-Security-Policy')).toContain(
+    'form-action https://wallet.test.corvuspay.com/checkout/',
+  )
+  expect(await result.text()).toContain('&quot;&gt;&lt;script&gt;')
+})
+
+it('logs the reference and verdict when settlement fails after verification', async () => {
+  const { start, confirm, finalizeOrder, payload, tx } = fixture()
+  await start()
+  finalizeOrder.mockRejectedValue(new Error('write failed'))
+  await expect(confirm()).rejects.toThrow('write failed')
+  expect(payload.logger.error).toHaveBeenCalledWith(
+    expect.objectContaining({
+      orderNumber: tx.corvuspay.orderNumber,
+      verifiedStatus: 'approved',
+    }),
+    expect.any(String),
+  )
+})
+
+it.each(['unknown', 'pre_authorized', 'declined', 'refunded', 'partially_completed'])(
+  'does not equate code zero with a charge for %s',
+  async (state) => {
+    const config = { ...settings(credentials), dispatcher: {} as Agent }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        `<trans-status><order-number>ref</order-number><currency-code>941</currency-code>
+      <transaction-amount>100</transaction-amount><response-code>0</response-code><status>${state}</status></trans-status>`,
+      ),
+    )
+    await expect(
+      verifyCharge(config, { kind: 'reconcile', orderNumber: 'ref' }, 100),
+    ).rejects.toMatchObject({ code: 'PAYMENT_NOT_APPROVED' })
+  },
+)
