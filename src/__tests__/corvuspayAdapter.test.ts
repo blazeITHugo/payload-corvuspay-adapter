@@ -368,14 +368,18 @@ it.each(['transaction-amount', 'response-code', 'currency-code'])(
 )
 
 it.each([
-  '<response-code>5</response-code>', '<order-number>ORD-1</order-number>',
-  '<status>declined</status>', '<transaction-amount>50000</transaction-amount>',
-  '<currency-code>941</currency-code>', '<response_code>1</response_code>',
+  '<response-code>5</response-code>',
+  '<order-number>ORD-1</order-number>',
+  '<status>declined</status>',
+  '<transaction-amount>50000</transaction-amount>',
+  '<currency-code>941</currency-code>',
+  '<response_code>1</response_code>',
   '<note><response-code>5</response-code></note>',
 ])('rejects ambiguous verdict XML with %s', async (extra) => {
   const xml = SUCCESS_XML.replace('</trans-status>', extra + '</trans-status>')
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(xml))
-  await expect(getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher))
-    .rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
+  await expect(
+    getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
+  ).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
   vi.restoreAllMocks()
 })

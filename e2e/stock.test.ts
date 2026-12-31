@@ -252,38 +252,51 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     }
     return { start, verify, buyer, cart, product }
   }
-  await t.test('overlapping bounded sweeps isolate unknown results and settle or decline exactly once', async () => {
-    const a = await (await fixture()).start()
-    const paid = await fixture()
-    const b = await paid.start()
-    const c = await (await fixture()).start()
-    a.payment.amount = 1
-    c.payment.status = 'declined'
-    const req = await createLocalReq({}, payload)
-    const recent = await adapter.reconcilePending(req, { olderThanMinutes: 10 })
-    assert.equal(recent.results.length, 0)
-    const first = await adapter.reconcilePending(req, { olderThanMinutes: 0, limit: 1 })
-    assert.deepEqual(first.results, [{ orderNumber: a.orderNumber, status: 'unavailable' }])
-    assert.equal(first.nextAfterId, a.id)
-    const sweep = () => adapter.reconcilePending(req, { olderThanMinutes: 0, afterId: a.id })
-    const runs = await Promise.all([sweep(), sweep()])
-    assert.ok(runs.some((run) => run.results.some((row) => row.orderNumber === b.orderNumber && row.status === 'paid')))
-    await paid.verify()
-    const failed = await payload.findByID({ collection: 'transactions', id: c.id })
-    assert.equal(failed.status, 'failed')
-    assert.equal(failed.corvuspay.responseCode, '51')
-    assert.ok(!failed.order)
-    assert.equal((await payload.findByID({ collection: 'transactions', id: a.id })).status, 'pending')
-    a.payment.amount = 2998
-    assert.equal((await a.notify()).status, 200)
-  })
+  await t.test(
+    'overlapping bounded sweeps isolate unknown results and settle or decline exactly once',
+    async () => {
+      const a = await (await fixture()).start()
+      const paid = await fixture()
+      const b = await paid.start()
+      const c = await (await fixture()).start()
+      a.payment.amount = 1
+      c.payment.status = 'declined'
+      const req = await createLocalReq({}, payload)
+      const recent = await adapter.reconcilePending(req, { olderThanMinutes: 10 })
+      assert.equal(recent.results.length, 0)
+      const first = await adapter.reconcilePending(req, { olderThanMinutes: 0, limit: 1 })
+      assert.deepEqual(first.results, [{ orderNumber: a.orderNumber, status: 'unavailable' }])
+      assert.equal(first.nextAfterId, a.id)
+      const sweep = () => adapter.reconcilePending(req, { olderThanMinutes: 0, afterId: a.id })
+      const runs = await Promise.all([sweep(), sweep()])
+      assert.ok(
+        runs.some((run) =>
+          run.results.some((row) => row.orderNumber === b.orderNumber && row.status === 'paid'),
+        ),
+      )
+      await paid.verify()
+      const failed = await payload.findByID({ collection: 'transactions', id: c.id })
+      assert.equal(failed.status, 'failed')
+      assert.equal(failed.corvuspay.responseCode, '51')
+      assert.ok(!failed.order)
+      assert.equal(
+        (await payload.findByID({ collection: 'transactions', id: a.id })).status,
+        'pending',
+      )
+      a.payment.amount = 2998
+      assert.equal((await a.notify()).status, 200)
+    },
+  )
 
   await t.test('late paid deliveries produce one refund review with no order', async () => {
     const { start } = await fixture()
     const { id, notify } = await start()
     await payload.update({ collection: 'transactions', id, data: { status: 'failed' } })
     const replies = await Promise.all([notify(), notify()])
-    assert.deepEqual(replies.map((reply) => reply.status), [200, 200])
+    assert.deepEqual(
+      replies.map((reply) => reply.status),
+      [200, 200],
+    )
     assert.equal(duplicates.filter((value) => value === id).length, 1)
     const tx = await payload.findByID({ collection: 'transactions', id })
     assert.equal(tx.corvuspay.closedStatus, 'failed')
@@ -291,114 +304,143 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     assert.ok(!tx.order)
   })
 
-  await t.test('stock confirm releases the empty transaction for status and persists a verdict after rollback', async () => {
-    const { start, verify } = await fixture()
-    const { stock, id } = await start()
-    const gateway = globalThis.fetch
-    const update = payload.db.updateOne
-    let active = -1
-    try {
-      globalThis.fetch = async (...args) => {
-        active = Object.keys(payload.db.sessions ?? {}).length
-        return gateway(...args)
+  await t.test(
+    'stock confirm releases the empty transaction for status and persists a verdict after rollback',
+    async () => {
+      const { start, verify } = await fixture()
+      const { stock, id } = await start()
+      const gateway = globalThis.fetch
+      const update = payload.db.updateOne
+      let active = -1
+      try {
+        globalThis.fetch = async (...args) => {
+          active = Object.keys(payload.db.sessions ?? {}).length
+          return gateway(...args)
+        }
+        payload.db.updateOne = async (args) => {
+          if (args.collection === 'products') throw new Error('injected stock failure')
+          return update.call(payload.db, args)
+        }
+        assert.equal((await stock()).status, 500)
+      } finally {
+        globalThis.fetch = gateway
+        payload.db.updateOne = update
       }
-      payload.db.updateOne = async (args) => {
-        if (args.collection === 'products') throw new Error('injected stock failure')
-        return update.call(payload.db, args)
-      }
-      assert.equal((await stock()).status, 500)
-    } finally {
-      globalThis.fetch = gateway
-      payload.db.updateOne = update
-    }
-    assert.equal(active, 0)
-    const row = await payload.findByID({ collection: 'transactions', id })
-    assert.equal(row.status, 'pending')
-    assert.equal(row.corvuspay.status, 'completed')
-    assert.equal((await stock()).status, 200)
-    await verify()
-  })
+      assert.equal(active, 0)
+      const row = await payload.findByID({ collection: 'transactions', id })
+      assert.equal(row.status, 'pending')
+      assert.equal(row.corvuspay.status, 'completed')
+      assert.equal((await stock()).status, 200)
+      await verify()
+    },
+  )
 
-  await t.test('oversized addresses fail before payment and legacy addresses cannot block settlement', async () => {
-    const { buyer, start } = await fixture()
-    const shippingAddress = { city: 'x'.repeat(100000) }
-    const invalid = await call('initiate', { ...buyer, shippingAddress })
-    assert.ok(invalid.status >= 400)
-    const { id, notify } = await start()
-    const tx = await payload.findByID({ collection: 'transactions', id, depth: 0 })
-    await payload.update({
-      collection: 'transactions', id,
-      data: { corvuspay: { snapshot: { ...tx.corvuspay.snapshot, shippingAddress } } },
-    })
-    assert.equal((await notify()).status, 200)
-    const paid = await payload.findByID({ collection: 'transactions', id, depth: 0 })
-    assert.ok(paid.order)
-    assert.equal(paid.corvuspay.addressReview, true)
-    assert.equal(paid.status, 'succeeded')
-  })
-  await t.test('a shipping validator rejecting only complete orders is retried without the address', async () => {
-    const { start } = await fixture()
-    const { id, notify } = await start()
-    const group = payload.collections.orders.config.flattenedFields.find((f) => f.name === 'shippingAddress')
-    assert.ok(group?.type === 'group')
-    const city = group.flattenedFields.find((f) => f.name === 'city')
-    assert.ok(city?.type === 'text' && !city.hasMany)
-    const validate = city.validate
-    try {
-      let complete = 0
-      city.validate = (value, { data }) => {
-        if (value && data && 'transactions' in data && ++complete > 1) return 'Manual review'
-        return true
-      }
-      const before = calls
+  await t.test(
+    'oversized addresses fail before payment and legacy addresses cannot block settlement',
+    async () => {
+      const { buyer, start } = await fixture()
+      const shippingAddress = { city: 'x'.repeat(100000) }
+      const invalid = await call('initiate', { ...buyer, shippingAddress })
+      assert.ok(invalid.status >= 400)
+      const { id, notify } = await start()
+      const tx = await payload.findByID({ collection: 'transactions', id, depth: 0 })
+      await payload.update({
+        collection: 'transactions',
+        id,
+        data: { corvuspay: { snapshot: { ...tx.corvuspay.snapshot, shippingAddress } } },
+      })
       assert.equal((await notify()).status, 200)
+      const paid = await payload.findByID({ collection: 'transactions', id, depth: 0 })
+      assert.ok(paid.order)
+      assert.equal(paid.corvuspay.addressReview, true)
+      assert.equal(paid.status, 'succeeded')
+    },
+  )
+  await t.test(
+    'a shipping validator rejecting only complete orders is retried without the address',
+    async () => {
+      const { start } = await fixture()
+      const { id, notify } = await start()
+      const group = payload.collections.orders.config.flattenedFields.find(
+        (f) => f.name === 'shippingAddress',
+      )
+      assert.ok(group?.type === 'group')
+      const city = group.flattenedFields.find((f) => f.name === 'city')
+      assert.ok(city?.type === 'text' && !city.hasMany)
+      const validate = city.validate
+      try {
+        let complete = 0
+        city.validate = (value, { data }) => {
+          if (value && data && 'transactions' in data && ++complete > 1) return 'Manual review'
+          return true
+        }
+        const before = calls
+        assert.equal((await notify()).status, 200)
+        assert.equal(calls, before + 1)
+      } finally {
+        city.validate = validate
+      }
+      const tx = await payload.findByID({ collection: 'transactions', id, depth: 0 })
+      assert.ok(tx.order)
+      assert.equal(tx.corvuspay.addressReview, true)
+      assert.equal(tx.status, 'succeeded')
+    },
+  )
+
+  await t.test(
+    'browser form POST uses 303 and only a paid return carries an opaque fragment',
+    async () => {
+      const { start, verify } = await fixture()
+      const { proof, orderNumber } = await start()
+      const navigate = (path: string, fields: Record<string, string>) =>
+        handleEndpoints({
+          config,
+          request: new Request('https://store.example/api/payments/corvuspay/' + path, {
+            method: 'POST',
+            headers: { Accept: 'text/html', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams(fields),
+          }),
+        })
+      for (const [path, fields, expected] of [
+        ['cancel', { target: 'https://other.example.com' }, 'cancel'],
+        ['return', { ...proof, signature: 'invalid' }, 'pending'],
+        ['return', proof, 'success#order_number=' + orderNumber],
+      ] as const) {
+        const response = await navigate(path, fields)
+        assert.equal(response.status, 303)
+        assert.equal(response.headers.get('Location'), 'https://store.example/?payment=' + expected)
+        assert.equal(response.headers.get('Referrer-Policy'), 'no-referrer')
+      }
+      await verify()
+    },
+  )
+
+  await t.test(
+    'mixed JSON signs only strings and still needs matching amount and mTLS',
+    async () => {
+      const { start, verify } = await fixture()
+      const { orderNumber } = await start()
+      const fields = {
+        order_number: orderNumber,
+        status: 'approved',
+        currency: 'RSD',
+        response_code: '000',
+      }
+      const webhook = (amount: number) =>
+        call('webhook', {
+          ...fields,
+          amount,
+          approval_code: null,
+          test: true,
+          signature: sign(fields),
+        })
+      const before = calls
+      assert.equal((await webhook(1)).status, 503)
+      assert.equal((await webhook(29.98)).status, 200)
       assert.equal(calls, before + 1)
-    } finally {
-      city.validate = validate
-    }
-    const tx = await payload.findByID({ collection: 'transactions', id, depth: 0 })
-    assert.ok(tx.order)
-    assert.equal(tx.corvuspay.addressReview, true)
-    assert.equal(tx.status, 'succeeded')
-  })
-
-  await t.test('browser form POST uses 303 and only a paid return carries an opaque fragment', async () => {
-    const { start, verify } = await fixture()
-    const { proof, orderNumber } = await start()
-    const navigate = (path: string, fields: Record<string, string>) => handleEndpoints({
-      config,
-      request: new Request('https://store.example/api/payments/corvuspay/' + path, {
-        method: 'POST',
-        headers: { Accept: 'text/html', 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(fields),
-      }),
-    })
-    for (const [path, fields, expected] of [
-      ['cancel', { target: 'https://other.example.com' }, 'cancel'],
-      ['return', { ...proof, signature: 'invalid' }, 'pending'],
-      ['return', proof, 'success#order_number=' + orderNumber],
-    ] as const) {
-      const response = await navigate(path, fields)
-      assert.equal(response.status, 303)
-      assert.equal(response.headers.get('Location'), 'https://store.example/?payment=' + expected)
-      assert.equal(response.headers.get('Referrer-Policy'), 'no-referrer')
-    }
-    await verify()
-  })
-
-  await t.test('mixed JSON signs only strings and still needs matching amount and mTLS', async () => {
-    const { start, verify } = await fixture()
-    const { orderNumber } = await start()
-    const fields = { order_number: orderNumber, status: 'approved', currency: 'RSD', response_code: '000' }
-    const webhook = (amount: number) => call('webhook', {
-      ...fields, amount, approval_code: null, test: true, signature: sign(fields),
-    })
-    const before = calls
-    assert.equal((await webhook(1)).status, 503)
-    assert.equal((await webhook(29.98)).status, 200)
-    assert.equal(calls, before + 1)
-    await verify()
-  })
+      await verify()
+    },
+  )
 
   await t.test('signed webhook alone settles paid lines across cart edits', async () => {
     const { start, verify, product, cart } = await fixture()
@@ -422,7 +464,9 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     assert.equal((await notify()).status, 200)
     assert.equal(calls, settledCalls)
     assert.ok((await payload.findByID({ collection: 'carts', id: cart.id })).purchasedAt)
-    assert.deepEqual(await (await call('return?' + new URLSearchParams(proof))).json(), { status: 'paid' })
+    assert.deepEqual(await (await call('return?' + new URLSearchParams(proof))).json(), {
+      status: 'paid',
+    })
     await verify()
   })
   await t.test(

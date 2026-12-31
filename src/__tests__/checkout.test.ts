@@ -32,7 +32,9 @@ function fixture(options: Partial<CorvusPayAdapterArgs> = {}) {
     findByID: vi.fn(async ({ collection }) =>
       collection === (options.slugMap?.carts ?? 'carts') ? cart : tx,
     ),
-    create: vi.fn(async ({ data }) => Object.assign(tx, structuredClone(data), { id: 7, createdAt: new Date().toISOString() })),
+    create: vi.fn(async ({ data }) =>
+      Object.assign(tx, structuredClone(data), { id: 7, createdAt: new Date().toISOString() }),
+    ),
     update: vi.fn(async ({ data }) =>
       Object.assign(tx, { ...data, corvuspay: { ...tx.corvuspay, ...data.corvuspay } }),
     ),
@@ -379,57 +381,88 @@ it.each(['', '<status>partially_completed</status>', '<status>unknown</status>']
   'accepts a matching status without an order echo and with optional text %s',
   async (state) => {
     const config = { ...settings(credentials), dispatcher: {} as Agent }
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
-      '\n<?xml version="1.0"?><trans-status><currency-code>941</currency-code>' +
-      '<transaction-amount>00100.00</transaction-amount><response-code>000</response-code>' +
-      '<note>A&B & C</note>' + state + '</trans-status>',
-    ))
-    await expect(verifyCharge(config, { kind: 'reconcile', orderNumber: 'ref' }, 100))
-      .resolves.toMatchObject({ responseCode: '0' })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        '\n<?xml version="1.0"?><trans-status><currency-code>941</currency-code>' +
+          '<transaction-amount>00100.00</transaction-amount><response-code>000</response-code>' +
+          '<note>A&B & C</note>' +
+          state +
+          '</trans-status>',
+      ),
+    )
+    await expect(
+      verifyCharge(config, { kind: 'reconcile', orderNumber: 'ref' }, 100),
+    ).resolves.toMatchObject({ responseCode: '0' })
   },
 )
 
-it.each([5.1, '5.100', '5.1'])('accepts webhook amount %s and signs only strings', async (amount) => {
-  const { adapter, req, start, tx, payload } = fixture()
-  await start()
-  const fields = {
-    order_number: tx.corvuspay.orderNumber, currency: 'RSD', response_code: ' 000',
-    status: 'APPROVED', ...(typeof amount === 'string' ? { amount } : {}),
-  }
-  const signature = calculateSignature(fields, credentials.secretKey)
-  const handler = adapter.endpoints!.find((e) => e.path === '/webhook')!.handler
-  payload.create.mockResolvedValueOnce({ id: 8 })
-  const response = await handler(Object.assign(req, {
-    method: 'POST', headers: new Headers(),
-    json: async () => ({ ...fields, signature, amount, approval_code: null, test: true }),
-  }))
-  expect(response.status).toBe(200)
-  expect(tx.status).toBe('succeeded')
-})
+it.each([5.1, '5.100', '5.1'])(
+  'accepts webhook amount %s and signs only strings',
+  async (amount) => {
+    const { adapter, req, start, tx, payload } = fixture()
+    await start()
+    const fields = {
+      order_number: tx.corvuspay.orderNumber,
+      currency: 'RSD',
+      response_code: ' 000',
+      status: 'APPROVED',
+      ...(typeof amount === 'string' ? { amount } : {}),
+    }
+    const signature = calculateSignature(fields, credentials.secretKey)
+    const handler = adapter.endpoints!.find((e) => e.path === '/webhook')!.handler
+    payload.create.mockResolvedValueOnce({ id: 8 })
+    const response = await handler(
+      Object.assign(req, {
+        method: 'POST',
+        headers: new Headers(),
+        json: async () => ({ ...fields, signature, amount, approval_code: null, test: true }),
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(tx.status).toBe('succeeded')
+  },
+)
 
-it.each(['declined', 'voided'])('acknowledges and records signed %s without creating an order', async (status) => {
-  const { adapter, req, start, tx, payload } = fixture()
-  await start()
-  const fields = {
-    order_number: tx.corvuspay.orderNumber, currency: 'RSD', amount: '5.10',
-    status, response_code: '05', transaction_id: 'charge',
-  }
-  const handler = adapter.endpoints!.find((e) => e.path === '/webhook')!.handler
-  const response = await handler(Object.assign(req, {
-    method: 'POST', headers: new Headers(),
-    json: async () => ({ ...fields, signature: calculateSignature(fields, credentials.secretKey) }),
-  }))
-  expect(response.status).toBe(200)
-  expect(tx).toMatchObject({ status: 'failed', corvuspay: { status, responseCode: '05', transId: 'charge' } })
-  expect(payload.db.updateOne).not.toHaveBeenCalled()
-})
+it.each(['declined', 'voided'])(
+  'acknowledges and records signed %s without creating an order',
+  async (status) => {
+    const { adapter, req, start, tx, payload } = fixture()
+    await start()
+    const fields = {
+      order_number: tx.corvuspay.orderNumber,
+      currency: 'RSD',
+      amount: '5.10',
+      status,
+      response_code: '05',
+      transaction_id: 'charge',
+    }
+    const handler = adapter.endpoints!.find((e) => e.path === '/webhook')!.handler
+    const response = await handler(
+      Object.assign(req, {
+        method: 'POST',
+        headers: new Headers(),
+        json: async () => ({
+          ...fields,
+          signature: calculateSignature(fields, credentials.secretKey),
+        }),
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(tx).toMatchObject({
+      status: 'failed',
+      corvuspay: { status, responseCode: '05', transId: 'charge' },
+    })
+    expect(payload.db.updateOne).not.toHaveBeenCalled()
+  },
+)
 
 it('accepts a return signed without language', async () => {
   const { start, confirm, tx } = fixture()
   await start()
   const fields = { order_number: tx.corvuspay.orderNumber, approval_code: 'ok' }
-  await expect(confirm({ language: undefined, signature: calculateSignature(fields, credentials.secretKey) }))
-    .resolves.toMatchObject({ status: 'paid' })
+  await expect(
+    confirm({ language: undefined, signature: calculateSignature(fields, credentials.secretKey) }),
+  ).resolves.toMatchObject({ status: 'paid' })
 })
 
 it.each([{ city: 'x'.repeat(100000) }, { city: ['bad'] }, 'bad', []])(
@@ -453,55 +486,84 @@ it('applies order field limits at checkout and flags legacy address problems wit
   expect(tx.corvuspay.snapshot.shippingAddress).toEqual({ city: 'ABC' })
   city.maxLength = 2
   await expect(confirm()).resolves.toMatchObject({ status: 'paid' })
-  expect(finalizeOrder).toHaveBeenCalledWith(expect.objectContaining({
-    orderData: expect.objectContaining({ shippingAddress: undefined }),
-  }))
+  expect(finalizeOrder).toHaveBeenCalledWith(
+    expect.objectContaining({
+      orderData: expect.objectContaining({ shippingAddress: undefined }),
+    }),
+  )
   expect(tx.corvuspay.addressReview).toBe(true)
-  expect(payload.logger.error).toHaveBeenCalledWith(expect.objectContaining({
-    orderNumber: tx.corvuspay.orderNumber,
-  }), expect.stringMatching(/address/i))
+  expect(payload.logger.error).toHaveBeenCalledWith(
+    expect.objectContaining({
+      orderNumber: tx.corvuspay.orderNumber,
+    }),
+    expect.stringMatching(/address/i),
+  )
 })
 
-it.each(['get', 'post'])('redirects browser %s to configured storefront URLs only', async (method) => {
-  const { start, tx, signed, req, adapter } = fixture({
-    storefrontUrls: { success: '/thanks', cancel: '/basket', pending: '/check' },
-  })
-  await start()
-  const navigate = (path: string, changes = {}) => {
-    const data = { ...signed(), next: 'https://other.example.com', ...changes }
-    return adapter.endpoints!.find((e) => e.path === path && e.method === method)!.handler(
-      Object.assign(req, {
-        method: method.toUpperCase(), headers: new Headers({ Accept: 'text/html' }),
-        query: data, json: async () => data,
-      }),
+it.each(['get', 'post'])(
+  'redirects browser %s to configured storefront URLs only',
+  async (method) => {
+    const { start, tx, signed, req, adapter } = fixture({
+      storefrontUrls: { success: '/thanks', cancel: '/basket', pending: '/check' },
+    })
+    await start()
+    const navigate = (path: string, changes = {}) => {
+      const data = { ...signed(), next: 'https://other.example.com', ...changes }
+      return adapter
+        .endpoints!.find((e) => e.path === path && e.method === method)!
+        .handler(
+          Object.assign(req, {
+            method: method.toUpperCase(),
+            headers: new Headers({ Accept: 'text/html' }),
+            query: data,
+            json: async () => data,
+          }),
+        )
+    }
+    const cancel = await navigate('/cancel')
+    expect(cancel.status).toBe(303)
+    expect(cancel.headers.get('location')).toBe('https://shop.example.com/basket')
+    expect(tx.status).toBe('pending')
+    const bad = await navigate('/return', { signature: 'bad' })
+    expect(bad.status).toBe(303)
+    expect(bad.headers.get('location')).toBe('https://shop.example.com/check')
+    Object.assign(tx, { status: 'succeeded', order: 9 })
+    const result = await navigate('/return')
+    expect(result.status).toBe(303)
+    expect(result.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(result.headers.get('location')).toBe(
+      'https://shop.example.com/thanks#order_number=' + tx.corvuspay.orderNumber,
     )
-  }
-  const cancel = await navigate('/cancel')
-  expect(cancel.status).toBe(303)
-  expect(cancel.headers.get('location')).toBe('https://shop.example.com/basket')
-  expect(tx.status).toBe('pending')
-  const bad = await navigate('/return', { signature: 'bad' })
-  expect(bad.status).toBe(303)
-  expect(bad.headers.get('location')).toBe('https://shop.example.com/check')
-  Object.assign(tx, { status: 'succeeded', order: 9 })
-  const result = await navigate('/return')
-  expect(result.status).toBe(303)
-  expect(result.headers.get('referrer-policy')).toBe('no-referrer')
-  expect(result.headers.get('location')).toBe('https://shop.example.com/thanks#order_number=' + tx.corvuspay.orderNumber)
-})
+  },
+)
 
 it('expires checkout forms, derives the token key and prefills a signed cart and address', async () => {
   const { start, data, route, tx, product } = fixture()
   Object.assign(product, { title: 'Example' })
-  Object.assign(data.shippingAddress, { firstName: 'Test', lastName: 'Buyer', addressLine1: 'Street',
-    postalCode: '11111', phone: '123', country: 'RS' })
+  Object.assign(data.shippingAddress, {
+    firstName: 'Test',
+    lastName: 'Buyer',
+    addressLine1: 'Street',
+    postalCode: '11111',
+    phone: '123',
+    country: 'RS',
+  })
   const fields = Object.fromEntries(new URL((await start()).redirect).searchParams)
-  expect(fields.token).not.toBe(calculateSignature({ checkout: fields.order_number }, credentials.secretKey))
+  expect(fields.token).not.toBe(
+    calculateSignature({ checkout: fields.order_number }, credentials.secretKey),
+  )
   const html = await (await route('/redirect', fields)).text()
   for (const [name, value] of Object.entries({
-    cart: '2x Example', cardholder_name: 'Test', cardholder_surname: 'Buyer', cardholder_address: 'Street',
-    cardholder_city: 'City', cardholder_zip_code: '11111', cardholder_phone: '123', cardholder_country: 'RS',
-  })) expect(html).toContain('name="' + name + '" value="' + value + '"')
+    cart: '2x Example',
+    cardholder_name: 'Test',
+    cardholder_surname: 'Buyer',
+    cardholder_address: 'Street',
+    cardholder_city: 'City',
+    cardholder_zip_code: '11111',
+    cardholder_phone: '123',
+    cardholder_country: 'RS',
+  }))
+    expect(html).toContain('name="' + name + '" value="' + value + '"')
   tx.createdAt = new Date(Date.now() - 31 * 60000).toISOString()
   expect((await route('/redirect', fields)).status).toBe(410)
 })
@@ -513,21 +575,29 @@ it('allows sandbox config generation without secrets but refuses checkout at fir
   expect(() => corvuspayAdapter({ storeId: '', secretKey: '' })).toThrow(/credentials/)
 })
 
-it.each(['failed', 'cancelled', 'expired'])('records a late paid %s transaction once for refund review', async (status) => {
-  const review = vi.fn()
-  const { start, tx, signed, route, payload } = fixture({ onDuplicatePayment: review })
-  await start()
-  tx.status = status
-  for (let i = 0; i < 2; i++) {
-    expect(await (await route('/return', signed())).json()).toEqual({ status: 'review' })
-  }
-  expect(tx.corvuspay).toMatchObject({ status: 'approved', closedStatus: status })
-  expect(review).toHaveBeenCalledTimes(1)
-  expect(review).toHaveBeenCalledWith(expect.objectContaining({
-    reason: 'late', sibling: null, transactionId: tx.id,
-  }), expect.anything())
-  expect(payload.db.updateOne).not.toHaveBeenCalled()
-})
+it.each(['failed', 'cancelled', 'expired'])(
+  'records a late paid %s transaction once for refund review',
+  async (status) => {
+    const review = vi.fn()
+    const { start, tx, signed, route, payload } = fixture({ onDuplicatePayment: review })
+    await start()
+    tx.status = status
+    for (let i = 0; i < 2; i++) {
+      expect(await (await route('/return', signed())).json()).toEqual({ status: 'review' })
+    }
+    expect(tx.corvuspay).toMatchObject({ status: 'approved', closedStatus: status })
+    expect(review).toHaveBeenCalledTimes(1)
+    expect(review).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reason: 'late',
+        sibling: null,
+        transactionId: tx.id,
+      }),
+      expect.anything(),
+    )
+    expect(payload.db.updateOne).not.toHaveBeenCalled()
+  },
+)
 
 it('requires a certificate for pending payment sweeps', async () => {
   const { req, adapter } = fixture()

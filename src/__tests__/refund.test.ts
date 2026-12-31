@@ -7,7 +7,10 @@ const config = { storeId: 'fixture', secretKey: 'secret', testMode: true }
 const close = vi.fn(async () => {})
 const dispatcher = { close } as unknown as Agent
 const issue = (changes = {}, amount = 501) =>
-  refundPayment({ ...config, dispatcher, ...changes }, 'reference', { amountMinor: amount, transactionAmountMinor: 501 })
+  refundPayment({ ...config, dispatcher, ...changes }, 'reference', {
+    amountMinor: amount,
+    transactionAmountMinor: 501,
+  })
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -76,7 +79,9 @@ it('matches the PHP SDK full refund vector and never fabricates an id', async ()
   const [url, init] = send.mock.calls[0]
   expect(url).toBe('https://cps.corvus.hr/refund')
   expect(Object.fromEntries(init?.body as URLSearchParams)).toEqual({
-    order_number: 'reference', store_id: 'fixture', hash: '36570ca1e6a716635b8bc9bd433a22d0687fba61',
+    order_number: 'reference',
+    store_id: 'fixture',
+    hash: '36570ca1e6a716635b8bc9bd433a22d0687fba61',
   })
   expect(close).not.toHaveBeenCalled()
 })
@@ -100,31 +105,45 @@ it('closes owned agents on success and transport error', async () => {
   expect(await partial()).toEqual({ success: true, refundId: 'approval' })
   expect(send.mock.calls[0][0]).toBe('https://testcps.corvus.hr/partial_refund')
   expect(Object.fromEntries(send.mock.calls[0][1]?.body as URLSearchParams)).toEqual({
-    order_number: 'reference', store_id: 'fixture', version: '1.6', new_amount: '1.00',
-    currency: 'RSD', hash: '6c71e939db70de8fd27315961ae13840ae158958',
+    order_number: 'reference',
+    store_id: 'fixture',
+    version: '1.6',
+    new_amount: '1.00',
+    currency: 'RSD',
+    hash: '6c71e939db70de8fd27315961ae13840ae158958',
   })
   await expect(partial()).rejects.toMatchObject({ details: { outcome: 'unknown' } })
   expect(close).toHaveBeenCalledTimes(2)
 })
 
-it.each([refundPayment, partialRefundPayment])('refuses positional units and excessive refunds', async (refund) => {
-  const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
-  // @ts-expect-error 0.4 callers must migrate explicitly
-  await expect(refund({ ...config, dispatcher }, 'reference', 501)).rejects.toMatchObject({
-    details: { outcome: 'not_sent' },
-  })
-  await expect(refund({ ...config, dispatcher }, 'reference', {
-    amountMinor: 502, transactionAmountMinor: 501,
-  })).rejects.toMatchObject({ details: { outcome: 'not_sent' } })
-  expect(send).not.toHaveBeenCalled()
-})
+it.each([refundPayment, partialRefundPayment])(
+  'refuses positional units and excessive refunds',
+  async (refund) => {
+    const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+    // @ts-expect-error 0.4 callers must migrate explicitly
+    await expect(refund({ ...config, dispatcher }, 'reference', 501)).rejects.toMatchObject({
+      details: { outcome: 'not_sent' },
+    })
+    await expect(
+      refund({ ...config, dispatcher }, 'reference', {
+        amountMinor: 502,
+        transactionAmountMinor: 501,
+      }),
+    ).rejects.toMatchObject({ details: { outcome: 'not_sent' } })
+    expect(send).not.toHaveBeenCalled()
+  },
+)
 
 it('distinguishes a gateway refusal on HTTP 400 from an unknown proxy response', async () => {
   vi.spyOn(globalThis, 'fetch')
-    .mockResolvedValueOnce(new Response('<errors><description>Invalid hash</description></errors>', { status: 400 }))
+    .mockResolvedValueOnce(
+      new Response('<errors><description>Invalid hash</description></errors>', { status: 400 }),
+    )
     .mockResolvedValueOnce(new Response('x'.repeat(5000), { status: 502 }))
   expect(await issue()).toEqual({ success: false, error: 'Invalid hash' })
-  await expect(issue()).rejects.toMatchObject({ details: { httpStatus: 502, body: 'x'.repeat(1024) } })
+  await expect(issue()).rejects.toMatchObject({
+    details: { httpStatus: 502, body: 'x'.repeat(1024) },
+  })
 })
 
 it('accepts a structured HTTP 400 error even without a description', async () => {
