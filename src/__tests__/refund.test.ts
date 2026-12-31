@@ -126,3 +126,10 @@ it('distinguishes a gateway refusal on HTTP 400 from an unknown proxy response',
   expect(await issue()).toEqual({ success: false, error: 'Invalid hash' })
   await expect(issue()).rejects.toMatchObject({ details: { httpStatus: 502, body: 'x'.repeat(1024) } })
 })
+
+it('accepts a structured HTTP 400 error even without a description', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response('<errors><action>refund</action></errors>', { status: 400 }),
+  )
+  expect(await issue()).toMatchObject({ success: false })
+})

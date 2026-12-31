@@ -89,7 +89,10 @@ async function send(
     if (!response.ok && httpStatus !== 400) throw new Error('HTTP error')
     const { name, fields } = envelope(xml)
     const description = readString(fields, 'description')
-    if (name === 'errors' && description) return { success: false, error: description }
+    if (name === 'errors' && (description || httpStatus === 400)) {
+      if ('response-code' in fields || 'response_code' in fields) throw new Error('Ambiguous error')
+      return { success: false, error: description ?? 'Refund refused by CorvusPay' }
+    }
     if (!response.ok) throw new Error('HTTP error')
     if (name !== 'trans-status' && name !== 'response') throw new Error('Unexpected root')
     if ('response-code' in fields && 'response_code' in fields) throw new Error('Ambiguous code')
