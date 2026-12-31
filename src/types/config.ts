@@ -24,10 +24,11 @@ export interface CheckoutContext {
   shippingAddress?: unknown
 }
 
-export type CorvusPayAdapterArgs = AdapterOptions & (
-  | { testMode: true; storeId?: string; secretKey?: string }
-  | { testMode?: boolean; storeId: string; secretKey: string }
-)
+export type CorvusPayAdapterArgs = AdapterOptions &
+  (
+    | { testMode: true; storeId?: string; secretKey?: string }
+    | { testMode?: boolean; storeId: string; secretKey: string }
+  )
 
 interface AdapterOptions extends PaymentAdapterArgs {
   /** Required for live payments and reconciliation. */
@@ -49,11 +50,13 @@ interface AdapterOptions extends PaymentAdapterArgs {
   resolveDiscountCents?: (ctx: CheckoutContext) => number | Promise<number>
   resolveShippingCents?: ShippingRevalidator<CheckoutContext>
   onDuplicatePayment?: (
-    info: DuplicatePaymentInfo | (Omit<DuplicatePaymentInfo, 'sibling'> & {
-      reason: 'late'
-      sibling: null
-      closedStatus: string
-    }),
+    info:
+      | DuplicatePaymentInfo
+      | (Omit<DuplicatePaymentInfo, 'sibling'> & {
+          reason: 'late'
+          sibling: null
+          closedStatus: string
+        }),
     context: { req: PayloadRequest },
   ) => void | Promise<void>
 }

@@ -195,7 +195,11 @@ export async function getPaymentStatus(
     if (!response.ok) throw new Error('HTTP error')
     parsed = envelope(xml)
     assertVerdictFields(parsed.fields, [
-      'response-code', 'transaction-amount', 'currency-code', 'status', 'order-number',
+      'response-code',
+      'transaction-amount',
+      'currency-code',
+      'status',
+      'order-number',
     ])
   } catch (error) {
     if (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))

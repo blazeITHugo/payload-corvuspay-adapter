@@ -30,7 +30,11 @@ export function authenticate(
       typeof approval_code !== 'string' ||
       !approval_code.trim() ||
       (language != null && typeof language !== 'string') ||
-      !verifySignature({ approval_code, ...(language ? { language } : {}), order_number }, signature, config.secretKey)
+      !verifySignature(
+        { approval_code, ...(language ? { language } : {}), order_number },
+        signature,
+        config.secretKey,
+      )
     )
       throw invalid
     return { kind, orderNumber: order_number, approvalCode: approval_code }
@@ -55,7 +59,8 @@ export function checkWebhook(proof: Proof, amount: number) {
     !/^\d+(?:\.\d+)?$/.test(fields.amount?.trim()) ||
     formatAmount(Number(fields.amount)) !== formatAmount(amount / 100) ||
     fields.currency !== 'RSD'
-  ) throw new PaymentError('CorvusPay verification failed', { code: 'PAYMENT_MISMATCH' })
+  )
+    throw new PaymentError('CorvusPay verification failed', { code: 'PAYMENT_MISMATCH' })
 }
 
 export async function verifyCharge(config: Settings, proof: Proof, amount: number) {
@@ -71,18 +76,24 @@ export async function verifyCharge(config: Settings, proof: Proof, amount: numbe
     const paid = charged.has(status)
     if (paid && fields.response_code?.trim() && !/^0+$/.test(fields.response_code.trim()))
       throw declined
-    if (!paid || !config.dispatcher) return {
-      outcome: failed ? 'failed' as const : paid ? 'paid' as const : 'pending' as const,
-      status,
-      transId: fields.transaction_id,
-      responseCode: fields.response_code,
-      approvalCode: fields.approval_code,
-    }
+    if (!paid || !config.dispatcher)
+      return {
+        outcome: failed ? ('failed' as const) : paid ? ('paid' as const) : ('pending' as const),
+        status,
+        transId: fields.transaction_id,
+        responseCode: fields.response_code,
+        approvalCode: fields.approval_code,
+      }
   }
   if (!config.dispatcher) {
     if (proof.kind !== 'return')
       throw new PaymentError('Certificate required', { code: 'STATUS_UNVERIFIABLE' })
-    return { outcome: 'paid' as const, status: 'approved', approvalCode: proof.approvalCode, transId: undefined }
+    return {
+      outcome: 'paid' as const,
+      status: 'approved',
+      approvalCode: proof.approvalCode,
+      transId: undefined,
+    }
   }
 
   const result = await getPaymentStatus(
@@ -100,11 +111,14 @@ export async function verifyCharge(config: Settings, proof: Proof, amount: numbe
   )
     throw mismatch
   const paid = result.responseCode === 0
-  if (paid ? /^(declined|voided|refunded|reversed|failed|cancelled)$/i.test(result.status)
-           : charged.has(result.status.toLowerCase()))
+  if (
+    paid
+      ? /^(declined|voided|refunded|reversed|failed|cancelled)$/i.test(result.status)
+      : charged.has(result.status.toLowerCase())
+  )
     throw declined
   return {
-    outcome: paid ? 'paid' as const : 'failed' as const,
+    outcome: paid ? ('paid' as const) : ('failed' as const),
     status: result.status,
     responseCode: String(result.responseCode),
     approvalCode: result.approvalCode,

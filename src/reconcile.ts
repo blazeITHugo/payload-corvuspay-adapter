@@ -18,24 +18,38 @@ export async function reconcilePending(
   requireVerification(config)
   if (!config.dispatcher)
     throw new PaymentError('Certificate required', { code: 'STATUS_UNVERIFIABLE' })
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
-      !Number.isSafeInteger(afterId) || afterId < 0 ||
-      !Number.isFinite(olderThanMinutes) || olderThanMinutes < 0)
+  if (
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 100 ||
+    !Number.isSafeInteger(afterId) ||
+    afterId < 0 ||
+    !Number.isFinite(olderThanMinutes) ||
+    olderThanMinutes < 0
+  )
     throw new PaymentError('Invalid CorvusPay sweep parameters')
 
   // Isolate concurrent invocations, including jobs sharing one caller request.
   const req = await createLocalReq({}, payload)
   const { docs } = await payload.find({
-    collection: config.slugs.transactions, req, depth: 0, sort: 'id', limit,
-    where: { and: [
-      { id: { greater_than: afterId } },
-      { createdAt: { less_than: new Date(Date.now() - olderThanMinutes * 60_000).toISOString() } },
-      { status: { equals: 'pending' } },
-      { paymentMethod: { equals: 'corvuspay' } },
-      { 'corvuspay.storeId': { equals: config.storeId } },
-      { 'corvuspay.test': { equals: config.testMode } },
-      { 'corvuspay.mock': { equals: false } },
-    ] },
+    collection: config.slugs.transactions,
+    req,
+    depth: 0,
+    sort: 'id',
+    limit,
+    where: {
+      and: [
+        { id: { greater_than: afterId } },
+        {
+          createdAt: { less_than: new Date(Date.now() - olderThanMinutes * 60_000).toISOString() },
+        },
+        { status: { equals: 'pending' } },
+        { paymentMethod: { equals: 'corvuspay' } },
+        { 'corvuspay.storeId': { equals: config.storeId } },
+        { 'corvuspay.test': { equals: config.testMode } },
+        { 'corvuspay.mock': { equals: false } },
+      ],
+    },
   })
   const results: Array<{
     orderNumber: string

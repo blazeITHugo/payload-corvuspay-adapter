@@ -134,7 +134,10 @@ async function start(config: Settings, req: PayloadRequest) {
 }
 
 function landing(
-  config: Settings, req: PayloadRequest, page: 'success' | 'cancel' | 'pending', reference?: string,
+  config: Settings,
+  req: PayloadRequest,
+  page: 'success' | 'cancel' | 'pending',
+  reference?: string,
 ) {
   const base = routeBase(config, req)
   const target = new URL(config.storefrontUrls?.[page] ?? '/?payment=' + page, base)
@@ -150,16 +153,20 @@ export function endpoints(config: Settings): Endpoint[] {
     method,
     path,
     async handler(req) {
-      const browser = (path === '/return' || path === '/cancel') &&
-        (req.headers?.get('sec-fetch-mode') === 'navigate' || req.headers?.get('accept')?.includes('text/html'))
-      const unavailable = (status: number) => browser ? landing(config, req, 'pending') : failure(status)
+      const browser =
+        (path === '/return' || path === '/cancel') &&
+        (req.headers?.get('sec-fetch-mode') === 'navigate' ||
+          req.headers?.get('accept')?.includes('text/html'))
+      const unavailable = (status: number) =>
+        browser ? landing(config, req, 'pending') : failure(status)
       let reference: unknown
       try {
         if (path === '/start') return await start(config, req)
         if (path === '/redirect') return await redirect(config, req)
-        if (path === '/cancel') return browser
-          ? landing(config, req, 'cancel')
-          : Response.json({ status: 'cancelled' }, { headers })
+        if (path === '/cancel')
+          return browser
+            ? landing(config, req, 'cancel')
+            : Response.json({ status: 'cancelled' }, { headers })
         const data = await body(req)
         if (!data || typeof data !== 'object') return unavailable(400)
         reference = data.order_number
@@ -167,9 +174,10 @@ export function endpoints(config: Settings): Endpoint[] {
         const proof = authenticate(config, data, webhook ? 'webhook' : 'return')
         const { status } = await settle(config, req, proof)
         if (webhook) return Response.json({ status: 'OK' }, { headers })
-        if (browser) return status === 'paid'
-          ? landing(config, req, 'success', proof.orderNumber)
-          : landing(config, req, 'pending')
+        if (browser)
+          return status === 'paid'
+            ? landing(config, req, 'success', proof.orderNumber)
+            : landing(config, req, 'pending')
         return Response.json({ status }, { headers })
       } catch (error) {
         if (error instanceof PaymentError && error.status === 403) {

@@ -14,7 +14,8 @@ export function envelope(xml: string) {
   xml = xml.trimStart()
   // Some replies contain unescaped ampersands in display text. Validate the
   // structure with those escaped, then read the original bytes without expansion.
-  if (/<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml.replaceAll('&', '&amp;')) !== true) throw new Error('Invalid XML')
+  if (/<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml.replaceAll('&', '&amp;')) !== true)
+    throw new Error('Invalid XML')
   const parsed = parser.parse(xml) as Fields
   const keys = Object.keys(parsed).filter((key) => key !== '?xml')
   const name = keys[0]
@@ -31,7 +32,8 @@ export function readString(fields: Fields, key: string) {
 
 export function readNumber(fields: Fields, key: string) {
   const value = readString(fields, key)
-  if (value && /^\d+(?:\.0+)?$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value)
+  if (value && /^\d+(?:\.0+)?$/.test(value) && Number.isSafeInteger(Number(value)))
+    return Number(value)
   return undefined
 }
 
@@ -42,8 +44,10 @@ export function assertVerdictFields(fields: Fields, keys: string[]) {
   while (stack.length) {
     const current = stack.pop()!
     for (const [key, value] of Object.entries(current)) {
-      if (keys.includes(key.replaceAll('_', '-')) &&
-          (current !== fields || !keys.includes(key) || typeof value !== 'string'))
+      if (
+        keys.includes(key.replaceAll('_', '-')) &&
+        (current !== fields || !keys.includes(key) || typeof value !== 'string')
+      )
         throw new Error('Ambiguous verdict')
       if (value && typeof value === 'object') stack.push(value as Fields)
     }

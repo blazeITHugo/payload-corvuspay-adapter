@@ -2,15 +2,31 @@ import type { PayloadRequest, TextField } from 'payload'
 import { PaymentError } from 'payload-payment-shared'
 
 const stock = [
-  'title', 'firstName', 'lastName', 'company', 'addressLine1', 'addressLine2',
-  'city', 'state', 'postalCode', 'country', 'phone',
+  'title',
+  'firstName',
+  'lastName',
+  'company',
+  'addressLine1',
+  'addressLine2',
+  'city',
+  'state',
+  'postalCode',
+  'country',
+  'phone',
 ].map((name): TextField => ({ type: 'text', name }))
 
 /** Snapshot only scalar address fields accepted by the configured order schema. */
-export async function shippingAddress(req: PayloadRequest, orders: string, input: unknown, order = {}) {
-  const invalid = () => new PaymentError('Invalid shipping address', {
-    code: 'INVALID_SHIPPING_ADDRESS', status: 400,
-  })
+export async function shippingAddress(
+  req: PayloadRequest,
+  orders: string,
+  input: unknown,
+  order = {},
+) {
+  const invalid = () =>
+    new PaymentError('Invalid shipping address', {
+      code: 'INVALID_SHIPPING_ADDRESS',
+      status: 400,
+    })
   if (input != null && (typeof input !== 'object' || Array.isArray(input))) throw invalid()
   const schema = req.payload.collections?.[orders]?.config.flattenedFields
   const group = schema?.find((field) => field.name === 'shippingAddress')
@@ -34,9 +50,17 @@ export async function shippingAddress(req: PayloadRequest, orders: string, input
   for (const field of fields) {
     if (field.type !== 'text' || field.hasMany || !field.validate) continue
     const result = await field.validate(address[field.name], {
-      ...field, req, collectionSlug: orders, operation: 'create', event: 'submit',
-      path: ['shippingAddress', field.name], data: { ...order, shippingAddress: address },
-      siblingData: address, preferences: { fields: {} }, blockData: {}, overrideAccess: true,
+      ...field,
+      req,
+      collectionSlug: orders,
+      operation: 'create',
+      event: 'submit',
+      path: ['shippingAddress', field.name],
+      data: { ...order, shippingAddress: address },
+      siblingData: address,
+      preferences: { fields: {} },
+      blockData: {},
+      overrideAccess: true,
     })
     if (result !== true) throw invalid()
   }

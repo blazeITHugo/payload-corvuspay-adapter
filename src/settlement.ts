@@ -1,5 +1,11 @@
 import type { PaymentAdapter } from '@payloadcms/plugin-ecommerce/types'
-import { ValidationError, commitTransaction, initTransaction, killTransaction, type PayloadRequest } from 'payload'
+import {
+  ValidationError,
+  commitTransaction,
+  initTransaction,
+  killTransaction,
+  type PayloadRequest,
+} from 'payload'
 import {
   PaymentError,
   extractRelationId,
@@ -216,7 +222,9 @@ export async function settle(
   const { transactions: collection, orders } = config.slugs
   // The stock REST handler opens an empty transaction immediately before
   // confirmOrder. Leave transactions supplied by direct callers alone.
-  const stock = plugin && req.payloadAPI === 'REST' &&
+  const stock =
+    plugin &&
+    req.payloadAPI === 'REST' &&
     req.pathname === payload.config.routes.api + '/payments/corvuspay/confirm-order' &&
     Boolean(await req.transactionID)
   let verified: Transaction | undefined
@@ -232,148 +240,164 @@ export async function settle(
     if (verdict?.outcome === 'paid') verified = first
     const { outcome, ...corvuspay } = verdict ?? { outcome: 'replay' }
     if (stock && !(await initTransaction(req))) throw unavailable()
-    const attempt = (omitAddress = false) => withPaymentLock(payload, req, 'payment:cart:' + cartId, async () => {
-      const finalizer = omitAddress ? undefined : plugin
-      const tx = (await payload.findByID({
-        collection,
-        id: first.id,
-        depth: 0,
-        req,
-      })) as Transaction
-      check(config, tx, orderNumber, plugin)
-      if (tx.amount !== first.amount || tx.corvuspay.cartId !== cartId) throw unavailable()
-      const update = (data: Record<string, unknown>) =>
-        payload.update({ collection, req, id: tx.id, data })
-      const reuse = async (
-        transactionID: number,
-        orderID: number,
-        status: 'paid' | 'duplicate',
-      ) => {
-        if (finalizer) {
-          const order = await finalizer.finalizeOrder({ transactionID, orderData: {} })
-          if (order.id !== orderID) throw unavailable()
+    const attempt = (omitAddress = false) =>
+      withPaymentLock(payload, req, 'payment:cart:' + cartId, async () => {
+        const finalizer = omitAddress ? undefined : plugin
+        const tx = (await payload.findByID({
+          collection,
+          id: first.id,
+          depth: 0,
+          req,
+        })) as Transaction
+        check(config, tx, orderNumber, plugin)
+        if (tx.amount !== first.amount || tx.corvuspay.cartId !== cartId) throw unavailable()
+        const update = (data: Record<string, unknown>) =>
+          payload.update({ collection, req, id: tx.id, data })
+        const reuse = async (
+          transactionID: number,
+          orderID: number,
+          status: 'paid' | 'duplicate',
+        ) => {
+          if (finalizer) {
+            const order = await finalizer.finalizeOrder({ transactionID, orderData: {} })
+            if (order.id !== orderID) throw unavailable()
+          }
+          return { transactionID, orderID, status }
         }
-        return { transactionID, orderID, status }
-      }
-      if (tx.order) {
-        if (tx.status === 'refunded' && !plugin)
-          return { transactionID: tx.id, status: 'refunded' as const }
-        if (tx.status !== 'succeeded') throw unavailable()
-        return reuse(tx.id, requireNumericId(tx.order), 'paid')
-      }
-      if (tx.corvuspay.closedStatus) return { status: 'review' as const, transactionID: tx.id }
-      const duplicate = tx.corvuspay.duplicateOrder
-      if (outcome === 'replay' && !duplicate) throw unavailable()
-      if (outcome === 'failed' || outcome === 'pending') {
-        if (tx.status === 'pending') await update({ status: outcome, corvuspay })
-        return { status: outcome, transactionID: tx.id }
-      }
-      if (!duplicate && ['failed', 'cancelled', 'expired'].includes(tx.status)) {
-        const closedStatus = tx.status
-        await update({ status: 'succeeded', corvuspay: { ...corvuspay, closedStatus } })
-        const info = {
-          reason: 'late' as const, sibling: null, closedStatus, transactionId: tx.id,
-          gatewayTransactionId: orderNumber, cartId, currency: 'RSD', amount: tx.amount,
-          path: proof.kind === 'webhook' ? 'webhook' as const : 'confirm' as const,
+        if (tx.order) {
+          if (tx.status === 'refunded' && !plugin)
+            return { transactionID: tx.id, status: 'refunded' as const }
+          if (tx.status !== 'succeeded') throw unavailable()
+          return reuse(tx.id, requireNumericId(tx.order), 'paid')
         }
-        payload.logger.error(info, 'Late CorvusPay charge needs refund review')
-        try {
-          await config.onDuplicatePayment?.(info, { req })
-        } catch {
-          payload.logger.error({ orderNumber }, 'Could not report late CorvusPay charge')
+        if (tx.corvuspay.closedStatus) return { status: 'review' as const, transactionID: tx.id }
+        const duplicate = tx.corvuspay.duplicateOrder
+        if (outcome === 'replay' && !duplicate) throw unavailable()
+        if (outcome === 'failed' || outcome === 'pending') {
+          if (tx.status === 'pending') await update({ status: outcome, corvuspay })
+          return { status: outcome, transactionID: tx.id }
         }
-        return { status: 'review' as const, transactionID: tx.id }
-      }
-      if (tx.status !== 'pending' && !duplicate) throw unavailable()
-      const sibling = await siblingOrder(req, collection, tx)
-      if (duplicate && duplicate !== sibling?.orderId) throw unavailable()
-      if (sibling) {
-        if (plugin) {
-          const owner = await payload.findByID({
-            collection,
-            id: sibling.transactionId,
-            depth: 0,
-            req,
-          })
+        if (!duplicate && ['failed', 'cancelled', 'expired'].includes(tx.status)) {
+          const closedStatus = tx.status
+          await update({ status: 'succeeded', corvuspay: { ...corvuspay, closedStatus } })
+          const info = {
+            reason: 'late' as const,
+            sibling: null,
+            closedStatus,
+            transactionId: tx.id,
+            gatewayTransactionId: orderNumber,
+            cartId,
+            currency: 'RSD',
+            amount: tx.amount,
+            path: proof.kind === 'webhook' ? ('webhook' as const) : ('confirm' as const),
+          }
+          payload.logger.error(info, 'Late CorvusPay charge needs refund review')
+          try {
+            await config.onDuplicatePayment?.(info, { req })
+          } catch {
+            payload.logger.error({ orderNumber }, 'Could not report late CorvusPay charge')
+          }
+          return { status: 'review' as const, transactionID: tx.id }
+        }
+        if (tx.status !== 'pending' && !duplicate) throw unavailable()
+        const sibling = await siblingOrder(req, collection, tx)
+        if (duplicate && duplicate !== sibling?.orderId) throw unavailable()
+        if (sibling) {
+          if (plugin) {
+            const owner = await payload.findByID({
+              collection,
+              id: sibling.transactionId,
+              depth: 0,
+              req,
+            })
+            if (
+              owner.status !== 'succeeded' ||
+              owner.customerEmail !== tx.customerEmail ||
+              extractRelationId(owner.customer) !== extractRelationId(tx.customer)
+            )
+              throw unavailable()
+          }
+          const result = await reuse(sibling.transactionId, sibling.orderId, 'duplicate')
+          if (!duplicate) {
+            await update({
+              status: 'succeeded',
+              corvuspay: { ...corvuspay, duplicateOrder: sibling.orderId },
+            })
+            await reportDuplicatePayment({
+              req,
+              handler: config.onDuplicatePayment,
+              logPrefix: '[CorvusPay ' + orderNumber + ']',
+              info: {
+                transactionId: tx.id,
+                gatewayTransactionId: orderNumber,
+                cartId,
+                amount: tx.amount,
+                currency: 'RSD',
+                sibling,
+                path: proof.kind === 'webhook' ? 'webhook' : 'confirm',
+              },
+            })
+          }
+          return result
+        }
+
+        const linked = await payload.find({
+          collection: orders,
+          req,
+          depth: 0,
+          limit: 2,
+          where: { transactions: { equals: tx.id } },
+        })
+        if (linked.docs.length) {
+          const existing = linked.docs[0]
           if (
-            owner.status !== 'succeeded' ||
-            owner.customerEmail !== tx.customerEmail ||
-            extractRelationId(owner.customer) !== extractRelationId(tx.customer)
+            linked.docs.length !== 1 ||
+            !Array.isArray(existing.transactions) ||
+            !existing.transactions.some((value: unknown) => extractRelationId(value) === tx.id)
           )
             throw unavailable()
+          const orderID = requireNumericId(existing.id)
+          await update({ order: orderID, status: 'succeeded', corvuspay })
+          return reuse(tx.id, orderID, 'paid')
         }
-        const result = await reuse(sibling.transactionId, sibling.orderId, 'duplicate')
-        if (!duplicate) {
-          await update({
-            status: 'succeeded',
-            corvuspay: { ...corvuspay, duplicateOrder: sibling.orderId },
-          })
-          await reportDuplicatePayment({
-            req,
-            handler: config.onDuplicatePayment,
-            logPrefix: '[CorvusPay ' + orderNumber + ']',
-            info: {
-              transactionId: tx.id,
-              gatewayTransactionId: orderNumber,
-              cartId,
-              amount: tx.amount,
-              currency: 'RSD',
-              sibling,
-              path: proof.kind === 'webhook' ? 'webhook' : 'confirm',
-            },
-          })
+        const data = orderData(tx)
+        if (!omitAddress) {
+          try {
+            data.shippingAddress = await shippingAddress(req, orders, data.shippingAddress, {
+              ...data,
+              transactions: [tx.id],
+            })
+          } catch {
+            omitAddress = true
+          }
         }
-        return result
-      }
-
-      const linked = await payload.find({
-        collection: orders,
-        req,
-        depth: 0,
-        limit: 2,
-        where: { transactions: { equals: tx.id } },
+        if (omitAddress) {
+          data.shippingAddress = undefined
+          Object.assign(corvuspay, { addressReview: true })
+          payload.logger.error(
+            { orderNumber, transactionID: tx.id },
+            'Paid order needs shipping address review',
+          )
+        }
+        const order = finalizer
+          ? await finalizer.finalizeOrder({ transactionID: tx.id, orderData: data })
+          : await finalizeCallback(config, req, tx, data)
+        const orderID = requireNumericId(order.id)
+        await update(finalizer ? { corvuspay } : { corvuspay, status: 'succeeded', order: orderID })
+        return { orderID, transactionID: tx.id, status: 'paid' as const }
       })
-      if (linked.docs.length) {
-        const existing = linked.docs[0]
-        if (
-          linked.docs.length !== 1 ||
-          !Array.isArray(existing.transactions) ||
-          !existing.transactions.some((value: unknown) => extractRelationId(value) === tx.id)
-        )
-          throw unavailable()
-        const orderID = requireNumericId(existing.id)
-        await update({ order: orderID, status: 'succeeded', corvuspay })
-        return reuse(tx.id, orderID, 'paid')
-      }
-      const data = orderData(tx)
-      if (!omitAddress) {
-        try {
-          data.shippingAddress = await shippingAddress(req, orders, data.shippingAddress, {
-            ...data, transactions: [tx.id],
-          })
-        } catch {
-          omitAddress = true
-        }
-      }
-      if (omitAddress) {
-        data.shippingAddress = undefined
-        Object.assign(corvuspay, { addressReview: true })
-        payload.logger.error({ orderNumber, transactionID: tx.id }, 'Paid order needs shipping address review')
-      }
-      const order = finalizer
-        ? await finalizer.finalizeOrder({ transactionID: tx.id, orderData: data })
-        : await finalizeCallback(config, req, tx, data)
-      const orderID = requireNumericId(order.id)
-      await update(finalizer ? { corvuspay } : { corvuspay, status: 'succeeded', order: orderID })
-      return { orderID, transactionID: tx.id, status: 'paid' as const }
-    })
     const result = await attempt().catch(async (error: unknown) => {
       // A host hook can still invalidate a field during create. Payload has
       // rolled back the failed write. Reacquire the lock and check for races
       // before trying once without shipping. Never reuse a consumed finalizer.
-      if (!(error instanceof ValidationError) || !verified || req.transactionID ||
-          error.data?.collection !== orders || !error.data.errors.length ||
-          !error.data.errors.every(({ path }) => /^shippingAddress(?:\.|$)/.test(path)))
+      if (
+        !(error instanceof ValidationError) ||
+        !verified ||
+        req.transactionID ||
+        error.data?.collection !== orders ||
+        !error.data.errors.length ||
+        !error.data.errors.every(({ path }) => /^shippingAddress(?:\.|$)/.test(path))
+      )
         throw error
       return attempt(true)
     })
@@ -403,23 +427,18 @@ export async function settle(
       const first = verified
       const { outcome: _outcome, ...corvuspay } = verdict
       try {
-        await withPaymentLock(
-          payload,
-          req,
-          'payment:cart:' + first.corvuspay.cartId,
-          async () => {
-            const tx = await lookup(config, req, orderNumber)
-            if (
-              tx.id === first.id &&
-              tx.amount === first.amount &&
-              tx.status === 'pending' &&
-              tx.corvuspay.cartId === first.corvuspay.cartId &&
-              !tx.order &&
-              !tx.corvuspay.duplicateOrder
-            )
-              await payload.update({ collection, req, id: tx.id, data: { corvuspay } })
-          },
-        )
+        await withPaymentLock(payload, req, 'payment:cart:' + first.corvuspay.cartId, async () => {
+          const tx = await lookup(config, req, orderNumber)
+          if (
+            tx.id === first.id &&
+            tx.amount === first.amount &&
+            tx.status === 'pending' &&
+            tx.corvuspay.cartId === first.corvuspay.cartId &&
+            !tx.order &&
+            !tx.corvuspay.duplicateOrder
+          )
+            await payload.update({ collection, req, id: tx.id, data: { corvuspay } })
+        })
       } catch {
         payload.logger.error({ orderNumber }, 'Could not save verified CorvusPay status')
       }

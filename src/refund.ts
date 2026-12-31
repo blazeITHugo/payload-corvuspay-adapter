@@ -49,7 +49,9 @@ async function send(
     !Number.isSafeInteger(amountMinor) ||
     !Number.isSafeInteger(transactionAmountMinor) ||
     amountMinor <= 0 ||
-    (endpoint === 'refund' ? amountMinor !== transactionAmountMinor : amountMinor >= transactionAmountMinor)
+    (endpoint === 'refund'
+      ? amountMinor !== transactionAmountMinor
+      : amountMinor >= transactionAmountMinor)
   )
     throw notSent('REFUND_INVALID_INPUT')
 
@@ -68,7 +70,10 @@ async function send(
   const body = new URLSearchParams({ order_number: orderNumber, store_id: storeId })
   if (endpoint === 'partial_refund') {
     body.set('version', '1.6')
-    body.set('new_amount', Math.floor(amountMinor / 100) + '.' + String(amountMinor % 100).padStart(2, '0'))
+    body.set(
+      'new_amount',
+      Math.floor(amountMinor / 100) + '.' + String(amountMinor % 100).padStart(2, '0'),
+    )
     body.set('currency', currency)
   }
   body.set('hash', calculateSha1Hash(secretKey + [...body.values()].join('')))
@@ -119,6 +124,10 @@ export function refundPayment(config: RefundConfig, orderNumber: string, input: 
   return send(config, 'refund', orderNumber, input)
 }
 
-export function partialRefundPayment(config: RefundConfig, orderNumber: string, input: RefundAmount) {
+export function partialRefundPayment(
+  config: RefundConfig,
+  orderNumber: string,
+  input: RefundAmount,
+) {
   return send(config, 'partial_refund', orderNumber, input)
 }

@@ -116,13 +116,18 @@ export const initiate =
           computed: amount / 100,
           currency: 'RSD',
         })
-        const description = buildCartDescription(cart.items.map(({ product, variant, quantity }) => {
-          const title = typeof product === 'object' && product ? product.title || product.name : ''
-          const options = typeof variant === 'object' && variant ? variant.options : undefined
-          const labels = Array.isArray(options) ? options.map((option) => option?.label) : []
-          const name = [title, ...labels].filter((part) => typeof part === 'string' && part).join(' — ')
-          return { name: name || 'Item', quantity }
-        }))
+        const description = buildCartDescription(
+          cart.items.map(({ product, variant, quantity }) => {
+            const title =
+              typeof product === 'object' && product ? product.title || product.name : ''
+            const options = typeof variant === 'object' && variant ? variant.options : undefined
+            const labels = Array.isArray(options) ? options.map((option) => option?.label) : []
+            const name = [title, ...labels]
+              .filter((part) => typeof part === 'string' && part)
+              .join(' — ')
+            return { name: name || 'Item', quantity }
+          }),
+        )
         const tx = await payload.create({
           collection: transactionsSlug,
           req,

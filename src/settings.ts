@@ -42,7 +42,15 @@ export function settings(options: CorvusPayAdapterArgs): Settings {
     variants: 'variants',
     ...options.slugMap,
   }
-  return { ...options, storeId: storeId ?? '', secretKey: secretKey ?? '', testMode, mock, dispatcher, slugs }
+  return {
+    ...options,
+    storeId: storeId ?? '',
+    secretKey: secretKey ?? '',
+    testMode,
+    mock,
+    dispatcher,
+    slugs,
+  }
 }
 
 export function routeBase(config: Settings, req: PayloadRequest) {
