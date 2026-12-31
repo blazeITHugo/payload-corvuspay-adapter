@@ -7,7 +7,7 @@ const stock = [
 ].map((name): TextField => ({ type: 'text', name }))
 
 /** Snapshot only scalar address fields accepted by the configured order schema. */
-export async function shippingAddress(req: PayloadRequest, orders: string, input: unknown) {
+export async function shippingAddress(req: PayloadRequest, orders: string, input: unknown, order = {}) {
   const invalid = () => new PaymentError('Invalid shipping address', {
     code: 'INVALID_SHIPPING_ADDRESS', status: 400,
   })
@@ -35,7 +35,7 @@ export async function shippingAddress(req: PayloadRequest, orders: string, input
     if (field.type !== 'text' || field.hasMany || !field.validate) continue
     const result = await field.validate(address[field.name], {
       ...field, req, collectionSlug: orders, operation: 'create', event: 'submit',
-      path: ['shippingAddress', field.name], data: { shippingAddress: address },
+      path: ['shippingAddress', field.name], data: { ...order, shippingAddress: address },
       siblingData: address, preferences: { fields: {} }, blockData: {}, overrideAccess: true,
     })
     if (result !== true) throw invalid()

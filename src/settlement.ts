@@ -1,5 +1,5 @@
 import type { PaymentAdapter } from '@payloadcms/plugin-ecommerce/types'
-import { commitTransaction, initTransaction, killTransaction, type PayloadRequest } from 'payload'
+import { ValidationError, commitTransaction, initTransaction, killTransaction, type PayloadRequest } from 'payload'
 import {
   PaymentError,
   extractRelationId,
@@ -232,7 +232,8 @@ export async function settle(
     if (verdict?.outcome === 'paid') verified = first
     const { outcome, ...corvuspay } = verdict ?? { outcome: 'replay' }
     if (stock && !(await initTransaction(req))) throw unavailable()
-    const result = await withPaymentLock(payload, req, 'payment:cart:' + cartId, async () => {
+    const attempt = (omitAddress = false) => withPaymentLock(payload, req, 'payment:cart:' + cartId, async () => {
+      const finalizer = omitAddress ? undefined : plugin
       const tx = (await payload.findByID({
         collection,
         id: first.id,
@@ -248,8 +249,8 @@ export async function settle(
         orderID: number,
         status: 'paid' | 'duplicate',
       ) => {
-        if (plugin) {
-          const order = await plugin.finalizeOrder({ transactionID, orderData: {} })
+        if (finalizer) {
+          const order = await finalizer.finalizeOrder({ transactionID, orderData: {} })
           if (order.id !== orderID) throw unavailable()
         }
         return { transactionID, orderID, status }
@@ -345,23 +346,40 @@ export async function settle(
         return reuse(tx.id, orderID, 'paid')
       }
       const data = orderData(tx)
-      try {
-        data.shippingAddress = await shippingAddress(req, orders, data.shippingAddress)
-      } catch {
+      if (!omitAddress) {
+        try {
+          data.shippingAddress = await shippingAddress(req, orders, data.shippingAddress, {
+            ...data, transactions: [tx.id],
+          })
+        } catch {
+          omitAddress = true
+        }
+      }
+      if (omitAddress) {
         data.shippingAddress = undefined
         Object.assign(corvuspay, { addressReview: true })
         payload.logger.error({ orderNumber, transactionID: tx.id }, 'Paid order needs shipping address review')
       }
-      const order = plugin
-        ? await plugin.finalizeOrder({ transactionID: tx.id, orderData: data })
+      const order = finalizer
+        ? await finalizer.finalizeOrder({ transactionID: tx.id, orderData: data })
         : await finalizeCallback(config, req, tx, data)
       const orderID = requireNumericId(order.id)
-      await update(plugin ? { corvuspay } : { corvuspay, status: 'succeeded', order: orderID })
+      await update(finalizer ? { corvuspay } : { corvuspay, status: 'succeeded', order: orderID })
       return { orderID, transactionID: tx.id, status: 'paid' as const }
+    })
+    const result = await attempt().catch(async (error: unknown) => {
+      // A host hook can still invalidate a field during create. Payload has
+      // rolled back the failed write. Reacquire the lock and check for races
+      // before trying once without shipping. Never reuse a consumed finalizer.
+      if (!(error instanceof ValidationError) || !verified || req.transactionID ||
+          error.data?.collection !== orders || !error.data.errors.length ||
+          !error.data.errors.every(({ path }) => /^shippingAddress(?:\.|$)/.test(path)))
+        throw error
+      return attempt(true)
     })
     // Stock requires a finalized order to commit. Persist a negative verdict
     // or a late charge before handing the non-order outcome back to it.
-    if (stock && !('orderID' in result)) await commitTransaction(req)
+    if (stock && req.transactionID && !('orderID' in result)) await commitTransaction(req)
     return result
   } catch (error) {
     if (stock) await killTransaction(req)

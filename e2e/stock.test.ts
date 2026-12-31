@@ -336,6 +336,32 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     assert.equal(paid.corvuspay.addressReview, true)
     assert.equal(paid.status, 'succeeded')
   })
+  await t.test('a shipping validator rejecting only complete orders is retried without the address', async () => {
+    const { start } = await fixture()
+    const { id, notify } = await start()
+    const group = payload.collections.orders.config.flattenedFields.find((f) => f.name === 'shippingAddress')
+    assert.ok(group?.type === 'group')
+    const city = group.flattenedFields.find((f) => f.name === 'city')
+    assert.ok(city?.type === 'text' && !city.hasMany)
+    const validate = city.validate
+    try {
+      let complete = 0
+      city.validate = (value, { data }) => {
+        if (value && data && 'transactions' in data && ++complete > 1) return 'Manual review'
+        return true
+      }
+      const before = calls
+      assert.equal((await notify()).status, 200)
+      assert.equal(calls, before + 1)
+    } finally {
+      city.validate = validate
+    }
+    const tx = await payload.findByID({ collection: 'transactions', id, depth: 0 })
+    assert.ok(tx.order)
+    assert.equal(tx.corvuspay.addressReview, true)
+    assert.equal(tx.status, 'succeeded')
+  })
+
   await t.test('signed webhook alone settles paid lines across cart edits', async () => {
     const { start, verify, product, cart } = await fixture()
     const { notify, proof, payment } = await start()
