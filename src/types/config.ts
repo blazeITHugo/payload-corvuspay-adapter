@@ -6,7 +6,7 @@ import type {
 import type { PayloadRequest } from 'payload'
 import type {
   OrderSourceCartItem,
-  DuplicatePaymentHandler,
+  DuplicatePaymentInfo,
   ShippingRevalidator,
   PaymentMode,
 } from 'payload-payment-shared'
@@ -46,7 +46,14 @@ export interface CorvusPayAdapterArgs extends PaymentAdapterArgs {
   validateCart?: (ctx: CheckoutContext) => void | Promise<void>
   resolveDiscountCents?: (ctx: CheckoutContext) => number | Promise<number>
   resolveShippingCents?: ShippingRevalidator<CheckoutContext>
-  onDuplicatePayment?: DuplicatePaymentHandler
+  onDuplicatePayment?: (
+    info: DuplicatePaymentInfo | (Omit<DuplicatePaymentInfo, 'sibling'> & {
+      reason: 'late'
+      sibling: null
+      closedStatus: string
+    }),
+    context: { req: PayloadRequest },
+  ) => void | Promise<void>
 }
 
 export type CorvusPayAdapterClientArgs = PaymentAdapterClientArgs

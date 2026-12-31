@@ -288,6 +288,7 @@ it('logs the reference and verdict when settlement fails after verification', as
     expect.objectContaining({
       orderNumber: tx.corvuspay.orderNumber,
       verifiedStatus: 'approved',
+      err: { name: 'Error', message: 'write failed' },
     }),
     expect.any(String),
   )
@@ -509,4 +510,25 @@ it('allows sandbox config generation without secrets but refuses checkout at fir
   const { start } = fixture({ storeId: '', secretKey: '', mode: 'mock' })
   await expect(start()).rejects.toThrow(/credentials/)
   expect(() => corvuspayAdapter({ storeId: '', secretKey: '' })).toThrow(/credentials/)
+})
+
+it.each(['failed', 'cancelled', 'expired'])('records a late paid %s transaction once for refund review', async (status) => {
+  const review = vi.fn()
+  const { start, tx, signed, route, payload } = fixture({ onDuplicatePayment: review })
+  await start()
+  tx.status = status
+  for (let i = 0; i < 2; i++) {
+    expect(await (await route('/return', signed())).json()).toEqual({ status: 'review' })
+  }
+  expect(tx.corvuspay).toMatchObject({ status: 'approved', closedStatus: status })
+  expect(review).toHaveBeenCalledTimes(1)
+  expect(review).toHaveBeenCalledWith(expect.objectContaining({
+    reason: 'late', sibling: null, transactionId: tx.id,
+  }), expect.anything())
+  expect(payload.db.updateOne).not.toHaveBeenCalled()
+})
+
+it('requires a certificate for pending payment sweeps', async () => {
+  const { req, adapter } = fixture()
+  await expect(adapter.reconcilePending(req)).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
 })

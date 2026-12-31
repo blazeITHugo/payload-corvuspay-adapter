@@ -45,7 +45,7 @@ export const initiate =
     const transactionID = await withPaymentLock(
       payload,
       req,
-      'corvuspay:cart:' + cartId,
+      'payment:cart:' + cartId,
       async () => {
         const cart = (await payload.findByID({
           collection: config.slugs.carts,

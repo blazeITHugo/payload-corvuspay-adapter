@@ -1,5 +1,5 @@
 import type { PaymentAdapter } from '@payloadcms/plugin-ecommerce/types'
-import type { PayloadRequest } from 'payload'
+import { commitTransaction, initTransaction, killTransaction, type PayloadRequest } from 'payload'
 import {
   PaymentError,
   extractRelationId,
@@ -10,8 +10,8 @@ import {
   type TransactionLine,
 } from 'payload-payment-shared'
 import { shippingAddress } from './address'
-import type { Settings } from './settings'
-import { validReference, verifyCharge, type Proof } from './verification'
+import { requireVerification, type Settings } from './settings'
+import { checkWebhook, validReference, verifyCharge, type Proof } from './verification'
 
 type Confirm = Parameters<PaymentAdapter['confirmOrder']>[0]
 type Transaction = Record<string, unknown> & {
@@ -28,6 +28,7 @@ type Transaction = Record<string, unknown> & {
     storeId: string
     test: boolean
     mock: boolean
+    closedStatus?: string
     duplicateOrder?: number
     snapshot: {
       items: TransactionLine[]
@@ -213,15 +214,25 @@ export async function settle(
   const { payload } = req
   const { orderNumber } = proof
   const { transactions: collection, orders } = config.slugs
+  // The stock REST handler opens an empty transaction immediately before
+  // confirmOrder. Leave transactions supplied by direct callers alone.
+  const stock = plugin && req.payloadAPI === 'REST' &&
+    req.pathname === payload.config.routes.api + '/payments/corvuspay/confirm-order' &&
+    Boolean(await req.transactionID)
   let verified: Transaction | undefined
   let verdict: Awaited<ReturnType<typeof verifyCharge>> | undefined
   try {
+    requireVerification(config)
+    if (stock) await killTransaction(req)
     const first = await lookup(config, req, orderNumber, plugin)
     const cartId = first.corvuspay.cartId
-    verdict = await verifyCharge(config, proof, first.amount)
-    if (verdict.outcome === 'paid') verified = first
-    const { outcome, ...corvuspay } = verdict
-    return await withPaymentLock(payload, req, 'corvuspay:cart:' + cartId, async () => {
+    const replay = first.order || first.corvuspay.duplicateOrder || first.corvuspay.closedStatus
+    if (replay) checkWebhook(proof, first.amount)
+    else verdict = await verifyCharge(config, proof, first.amount)
+    if (verdict?.outcome === 'paid') verified = first
+    const { outcome, ...corvuspay } = verdict ?? { outcome: 'replay' }
+    if (stock && !(await initTransaction(req))) throw unavailable()
+    const result = await withPaymentLock(payload, req, 'payment:cart:' + cartId, async () => {
       const tx = (await payload.findByID({
         collection,
         id: first.id,
@@ -244,14 +255,34 @@ export async function settle(
         return { transactionID, orderID, status }
       }
       if (tx.order) {
+        if (tx.status === 'refunded' && !plugin)
+          return { transactionID: tx.id, status: 'refunded' as const }
         if (tx.status !== 'succeeded') throw unavailable()
         return reuse(tx.id, requireNumericId(tx.order), 'paid')
       }
-      if (outcome !== 'paid') {
+      if (tx.corvuspay.closedStatus) return { status: 'review' as const, transactionID: tx.id }
+      const duplicate = tx.corvuspay.duplicateOrder
+      if (outcome === 'replay' && !duplicate) throw unavailable()
+      if (outcome === 'failed' || outcome === 'pending') {
         if (tx.status === 'pending') await update({ status: outcome, corvuspay })
         return { status: outcome, transactionID: tx.id }
       }
-      const duplicate = tx.corvuspay.duplicateOrder
+      if (!duplicate && ['failed', 'cancelled', 'expired'].includes(tx.status)) {
+        const closedStatus = tx.status
+        await update({ status: 'succeeded', corvuspay: { ...corvuspay, closedStatus } })
+        const info = {
+          reason: 'late' as const, sibling: null, closedStatus, transactionId: tx.id,
+          gatewayTransactionId: orderNumber, cartId, currency: 'RSD', amount: tx.amount,
+          path: proof.kind === 'webhook' ? 'webhook' as const : 'confirm' as const,
+        }
+        payload.logger.error(info, 'Late CorvusPay charge needs refund review')
+        try {
+          await config.onDuplicatePayment?.(info, { req })
+        } catch {
+          payload.logger.error({ orderNumber }, 'Could not report late CorvusPay charge')
+        }
+        return { status: 'review' as const, transactionID: tx.id }
+      }
       if (tx.status !== 'pending' && !duplicate) throw unavailable()
       const sibling = await siblingOrder(req, collection, tx)
       if (duplicate && duplicate !== sibling?.orderId) throw unavailable()
@@ -328,12 +359,21 @@ export async function settle(
       await update(plugin ? { corvuspay } : { corvuspay, status: 'succeeded', order: orderID })
       return { orderID, transactionID: tx.id, status: 'paid' as const }
     })
+    // Stock requires a finalized order to commit. Persist a negative verdict
+    // or a late charge before handing the non-order outcome back to it.
+    if (stock && !('orderID' in result)) await commitTransaction(req)
+    return result
   } catch (error) {
+    if (stock) await killTransaction(req)
     payload.logger.error(
       {
         orderNumber,
         path: proof.kind,
         verifiedStatus: verdict?.status,
+        err: {
+          name: error instanceof Error ? error.name.slice(0, 100) : 'Error',
+          message: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+        },
         reference: verdict?.transId,
         code: error instanceof PaymentError ? error.code : 'SETTLEMENT_ERROR',
       },
@@ -341,15 +381,14 @@ export async function settle(
     )
     // A callback's failed transaction has rolled back. Preserve the verified
     // verdict for operators without closing the payment or racing a retry.
-    // Stock confirm owns its outer transaction and must roll it back itself.
-    if (!plugin && verified && verdict && !req.transactionID) {
+    if (verified && verdict && !req.transactionID) {
       const first = verified
       const { outcome: _outcome, ...corvuspay } = verdict
       try {
         await withPaymentLock(
           payload,
           req,
-          'corvuspay:cart:' + first.corvuspay.cartId,
+          'payment:cart:' + first.corvuspay.cartId,
           async () => {
             const tx = await lookup(config, req, orderNumber)
             if (

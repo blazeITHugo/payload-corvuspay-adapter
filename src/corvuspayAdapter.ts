@@ -4,6 +4,7 @@ import type { CorvusPayAdapterArgs } from './types'
 import { settings } from './settings'
 import { initiate } from './initiate'
 import { endpoints } from './endpoints'
+import { reconcilePending, type SweepOptions } from './reconcile'
 import { settle } from './settlement'
 import { authenticate } from './verification'
 
@@ -17,6 +18,7 @@ export function corvuspayAdapter(options: CorvusPayAdapterArgs) {
     { name: 'test', type: 'checkbox' },
     { name: 'mock', type: 'checkbox' },
     { name: 'snapshot', type: 'json' },
+    { name: 'closedStatus', type: 'text' },
     { name: 'addressReview', type: 'checkbox' },
     { name: 'duplicateOrder', type: 'number' },
     { name: 'status', type: 'text' },
@@ -51,7 +53,9 @@ export function corvuspayAdapter(options: CorvusPayAdapterArgs) {
     },
   }
   return Object.assign(adapter, {
-    /** Server-only recovery from missed callbacks. Always checks the Management API. */
+    reconcilePending: (req: PayloadRequest, options?: SweepOptions) =>
+      reconcilePending(config, req, options),
+    /** Server-only recovery from missed callbacks. */
     reconcile: (req: PayloadRequest, orderNumber: string) =>
       settle(config, req, { kind: 'reconcile', orderNumber }),
     close: async () => {

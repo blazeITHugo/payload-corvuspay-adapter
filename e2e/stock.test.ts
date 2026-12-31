@@ -85,7 +85,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     const payment = payments.get(order_number)!
     return new Response(`<trans-status><order-number>${order_number}</order-number>
       <transaction-amount>${payment.amount}</transaction-amount><currency-code>941</currency-code>
-      <response-code>0</response-code><status>${payment.status}</status></trans-status>`)
+      <response-code>${payment.status === 'declined' ? '51' : '0'}</response-code><status>${payment.status}</status></trans-status>`)
   }
   t.after(async () => {
     globalThis.fetch = original
@@ -252,6 +252,73 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     }
     return { start, verify, buyer, cart, product }
   }
+  await t.test('overlapping bounded sweeps isolate unknown results and settle or decline exactly once', async () => {
+    const a = await (await fixture()).start()
+    const paid = await fixture()
+    const b = await paid.start()
+    const c = await (await fixture()).start()
+    a.payment.amount = 1
+    c.payment.status = 'declined'
+    const req = await createLocalReq({}, payload)
+    const recent = await adapter.reconcilePending(req, { olderThanMinutes: 10 })
+    assert.equal(recent.results.length, 0)
+    const first = await adapter.reconcilePending(req, { olderThanMinutes: 0, limit: 1 })
+    assert.deepEqual(first.results, [{ orderNumber: a.orderNumber, status: 'unavailable' }])
+    assert.equal(first.nextAfterId, a.id)
+    const sweep = () => adapter.reconcilePending(req, { olderThanMinutes: 0, afterId: a.id })
+    const runs = await Promise.all([sweep(), sweep()])
+    assert.ok(runs.some((run) => run.results.some((row) => row.orderNumber === b.orderNumber && row.status === 'paid')))
+    await paid.verify()
+    const failed = await payload.findByID({ collection: 'transactions', id: c.id })
+    assert.equal(failed.status, 'failed')
+    assert.equal(failed.corvuspay.responseCode, '51')
+    assert.ok(!failed.order)
+    assert.equal((await payload.findByID({ collection: 'transactions', id: a.id })).status, 'pending')
+    a.payment.amount = 2998
+    assert.equal((await a.notify()).status, 200)
+  })
+
+  await t.test('late paid deliveries produce one refund review with no order', async () => {
+    const { start } = await fixture()
+    const { id, notify } = await start()
+    await payload.update({ collection: 'transactions', id, data: { status: 'failed' } })
+    const replies = await Promise.all([notify(), notify()])
+    assert.deepEqual(replies.map((reply) => reply.status), [200, 200])
+    assert.equal(duplicates.filter((value) => value === id).length, 1)
+    const tx = await payload.findByID({ collection: 'transactions', id })
+    assert.equal(tx.corvuspay.closedStatus, 'failed')
+    assert.equal(tx.corvuspay.status, 'completed')
+    assert.ok(!tx.order)
+  })
+
+  await t.test('stock confirm releases the empty transaction for status and persists a verdict after rollback', async () => {
+    const { start, verify } = await fixture()
+    const { stock, id } = await start()
+    const gateway = globalThis.fetch
+    const update = payload.db.updateOne
+    let active = -1
+    try {
+      globalThis.fetch = async (...args) => {
+        active = Object.keys(payload.db.sessions ?? {}).length
+        return gateway(...args)
+      }
+      payload.db.updateOne = async (args) => {
+        if (args.collection === 'products') throw new Error('injected stock failure')
+        return update.call(payload.db, args)
+      }
+      assert.equal((await stock()).status, 500)
+    } finally {
+      globalThis.fetch = gateway
+      payload.db.updateOne = update
+    }
+    assert.equal(active, 0)
+    const row = await payload.findByID({ collection: 'transactions', id })
+    assert.equal(row.status, 'pending')
+    assert.equal(row.corvuspay.status, 'completed')
+    assert.equal((await stock()).status, 200)
+    await verify()
+  })
+
   await t.test('oversized addresses fail before payment and legacy addresses cannot block settlement', async () => {
     const { buyer, start } = await fixture()
     const shippingAddress = { city: 'x'.repeat(100000) }
@@ -275,7 +342,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     const before = calls
     assert.equal((await notify('bad')).status, 403)
     assert.equal(calls, before)
-    payment.status = 'declined'
+    payment.status = 'voided'
     assert.equal((await notify()).status, 503)
     payment.status = 'completed'
     payment.amount = 1
@@ -287,7 +354,9 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       data: { items: [{ product: product.id, quantity: 9 }] },
     })
     assert.deepEqual(await (await notify()).json(), { status: 'OK' })
+    const settledCalls = calls
     assert.equal((await notify()).status, 200)
+    assert.equal(calls, settledCalls)
     assert.ok((await payload.findByID({ collection: 'carts', id: cart.id })).purchasedAt)
     assert.deepEqual(await (await call('return?' + new URLSearchParams(proof))).json(), { status: 'paid' })
     await verify()
