@@ -6,6 +6,10 @@ Hosted CorvusPay card payments for the unpatched Payload ecommerce plugin. **RSD
 
 ## Install and configure
 
+**Release prerequisite** — Publish `payload-payment-shared@0.3.0` first and verify its registry integrity matches the lockfile with a clean frozen install. CI covers Payload 3.97.0 with the matching plugin and Postgres adapter on Node 22 and 24. The peer range also permits earlier 3.x releases starting at 3.90.0.
+
+**Required setup** — [Schedule reconciliation](#required-schedule-reconciliation) before accepting payments. Webhook delivery is unconfirmed.
+
 Use Node 22.13 or newer, matching versions of `payload`, `@payloadcms/plugin-ecommerce` and `@payloadcms/db-postgres` in `^3.90.0`, PostgreSQL with transactions enabled, positive numeric IDs and the stock inventory field. Configure RSD with two decimals.
 
 ```sh

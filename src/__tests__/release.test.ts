@@ -47,3 +47,13 @@ it('pins supported peers and a registry lockfile and guards the npm tarball', ()
   for (const workflow of ['ci', 'release'])
     expect(read('.github/workflows/' + workflow + '.yml')).toContain('pnpm test:e2e')
 })
+
+it('runs both Node majors on the pinned Payload stack and documents the registry prerequisite', () => {
+  const workflow = read('.github/workflows/ci.yml')
+  expect(workflow).toContain('node: [22, 24]')
+  expect(workflow).toContain('node-version: ${{ matrix.node }}')
+  for (const name of ['payload', '@payloadcms/db-postgres', '@payloadcms/plugin-ecommerce'])
+    expect(metadata.devDependencies[name]).toBe('3.97.0')
+  expect(readme).toContain('CI covers Payload 3.97.0')
+  expect(readme).toContain('Publish `payload-payment-shared@0.3.0` first')
+})

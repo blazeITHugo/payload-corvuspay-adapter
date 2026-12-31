@@ -7,6 +7,9 @@ permissions:
   contents: read
 jobs:
   verify:
+    strategy:
+      matrix:
+        node: [22, 24]
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -23,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck

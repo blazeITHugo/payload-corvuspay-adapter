@@ -19,6 +19,6 @@ docker stop corvuspay-stock-e2e
 npm pack --dry-run
 ```
 
-Choose a free loopback port. Schema synchronization changes the disposable database. CI pins Payload 3.97.0. The same integration suite also passed locally against 3.90.0. The simulation does not establish gateway compatibility. Complete the [merchant checks](../README.md#not-verified-against-the-live-gateway) in an isolated sandbox.
+Choose a free loopback port. Schema synchronization changes the disposable database. CI runs Node 22 and 24 against Payload, db-postgres and plugin-ecommerce 3.97.0 only. The release workflow uses Node 24. The 3.90.0 peer minimum is outside the CI matrix. The simulation does not establish gateway compatibility. Complete the [merchant checks](../README.md#not-verified-against-the-live-gateway) in an isolated sandbox.
 
 Publish shared 0.3.0 first. The adapter lockfile uses the integrity of its locally built pnpm archive. Before publication, reviewers can use a temporary pnpm override pointing at that tarball in a disposable copy. Keep local overrides out of the committed lockfile. Once shared is on the registry, verify its integrity and repeat the frozen install in a clean environment. Review any integrity changes. Configure npm publishing credentials and provenance permissions before using the release workflow. The release tag must match the package version.
