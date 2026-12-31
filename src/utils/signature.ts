@@ -48,21 +48,16 @@ export function calculateSha1Hash(data: string): string {
  */
 export function verifySignature(
   params: Record<string, string>,
-  signature: string,
+  signature: unknown,
   secretKey: string,
 ): boolean {
-  // Remove signature from params before calculating
+  if (typeof signature !== 'string' || !/^[0-9a-f]{64}$/i.test(signature)) return false
   const paramsWithoutSignature = { ...params }
   delete paramsWithoutSignature.signature
 
   const calculatedSignature = calculateSignature(paramsWithoutSignature, secretKey)
 
-  // Constant-time comparison to prevent timing attacks
-  if (calculatedSignature.length !== signature.length) {
-    return false
-  }
-
-  return timingSafeEqual(Buffer.from(calculatedSignature), Buffer.from(signature))
+  return timingSafeEqual(Buffer.from(calculatedSignature, 'hex'), Buffer.from(signature, 'hex'))
 }
 
 /**

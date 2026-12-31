@@ -1,4 +1,4 @@
-import { XMLParser } from 'fast-xml-parser'
+import { envelope, readString, readNumber } from './xml'
 import type { Agent } from 'undici'
 import type { CorvusPayStatusResponse } from '../types'
 import { PaymentError } from './errors'
@@ -140,36 +140,6 @@ export function formatCorvusTimestamp(date: Date = new Date()): string {
 }
 
 /**
- * CorvusPay XML parser — shared instance, cheap to reuse. Disables
- * attribute parsing because the /status response uses text-only tags.
- */
-const xmlParser = new XMLParser({
-  ignoreAttributes: true,
-  parseAttributeValue: false,
-  parseTagValue: false,
-  trimValues: true,
-})
-
-type XmlStatusNode = Record<string, string | number | null | undefined>
-
-function readString(node: XmlStatusNode, key: string): string | undefined {
-  const raw = node[key]
-  if (raw === null || raw === undefined || raw === '') {
-    return undefined
-  }
-  return String(raw)
-}
-
-function readNumber(node: XmlStatusNode, key: string): number | undefined {
-  const raw = node[key]
-  if (raw === null || raw === undefined || raw === '') {
-    return undefined
-  }
-  const n = Number(raw)
-  return Number.isFinite(n) ? n : undefined
-}
-
-/**
  * Check card payment status via CorvusPay Management API (§4.1.10).
  *
  * Requires an mTLS client certificate (§2.1) — pass an undici Agent built
@@ -209,59 +179,43 @@ export async function getPaymentStatus(
     hash,
   })
 
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 30_000)
-
-  let response: Response
+  const unverifiable = (message: string) =>
+    new PaymentError(message, { code: 'STATUS_UNVERIFIABLE', details: { orderNumber } })
+  let parsed
   try {
-    response = await fetch(`${apiUrl}status`, {
+    const response = await fetch(`${apiUrl}status`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
-      signal: controller.signal,
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
       dispatcher,
     } as RequestInit & { dispatcher: Agent })
+    const xml = await response.text()
+    if (!response.ok) throw new Error('HTTP error')
+    parsed = envelope(xml)
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new PaymentError('CorvusPay API request timed out (30s)')
-    }
-    throw error
-  } finally {
-    clearTimeout(timeoutId)
+    if (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))
+      throw unverifiable('CorvusPay status request timed out')
+    throw unverifiable('Cannot read CorvusPay status')
   }
-
-  if (!response.ok) {
-    throw new PaymentError(
-      `CorvusPay status API error: ${response.status} ${response.statusText}`,
-    )
-  }
-
-  const xmlText = await response.text()
-  const parsed = xmlParser.parse(xmlText) as Record<string, unknown>
-
-  // Error envelope per §6.4.2: <errors><description>Illegal operation</description>…</errors>
-  if (parsed.errors) {
-    const errors = parsed.errors as XmlStatusNode
-    const description = readString(errors, 'description') ?? 'Unknown CorvusPay error'
-    const action = readString(errors, 'action')
-    throw new PaymentError(
-      action ? `CorvusPay error: ${description} (${action})` : `CorvusPay error: ${description}`,
-    )
-  }
-
-  const status = parsed['trans-status'] as XmlStatusNode | undefined
-  if (!status) {
-    throw new PaymentError('CorvusPay status response missing <trans-status> root')
-  }
-
+  if (parsed.name !== 'trans-status') throw unverifiable('Missing CorvusPay status')
+  const status = parsed.fields
+  const reference = readString(status, 'order-number')
+  const transactionAmount = readNumber(status, 'transaction-amount')
+  const responseCode = readNumber(status, 'response-code')
+  const reportedCurrency = readString(status, 'currency-code')
+  const state = readString(status, 'status')
+  if (!reference || !transactionAmount || responseCode == null || !reportedCurrency || !state)
+    throw unverifiable('Incomplete CorvusPay status')
   return {
-    orderNumber: readString(status, 'order-number') ?? orderNumber,
-    transactionAmount: readNumber(status, 'transaction-amount') ?? 0,
+    orderNumber: reference,
+    transactionAmount,
+    status: state,
+    responseCode,
+    currencyCode: reportedCurrency,
     transactionDateAndTime: readString(status, 'transaction-date-and-time') ?? '',
-    status: readString(status, 'status') ?? '',
     responseMessage: readString(status, 'response-message') ?? '',
-    responseCode: readNumber(status, 'response-code') ?? 0,
-    currencyCode: readString(status, 'currency-code') ?? currencyCode,
     ccType: readString(status, 'cc-type'),
     cardDetails: readString(status, 'card-details'),
     referenceNumber: readString(status, 'reference-number'),
@@ -282,7 +236,7 @@ export async function getPaymentStatus(
  * @param checkoutUrl - Base checkout URL
  * @param params - Checkout parameters with signature
  * @returns Full redirect URL with query params
- * @deprecated Use buildPostRedirectUrl instead - CorvusPay requires POST
+ * @deprecated Use the redirect returned by initiatePayment. CorvusPay requires POST.
  */
 export function buildCheckoutRedirectUrl(
   checkoutUrl: string,
@@ -290,24 +244,4 @@ export function buildCheckoutRedirectUrl(
 ): string {
   const searchParams = new URLSearchParams(params)
   return `${checkoutUrl}?${searchParams.toString()}`
-}
-
-/**
- * Build redirect URL to the intermediate POST form route.
- * CorvusPay requires form POST, not GET. This encodes params as base64url
- * and redirects to our own route that renders an auto-submitting form.
- *
- * @param serverUrl - Our server base URL
- * @param checkoutUrl - CorvusPay checkout URL (target of POST)
- * @param params - Checkout parameters with signature
- * @returns URL to our intermediate POST form route
- */
-export function buildPostRedirectUrl(
-  serverUrl: string,
-  checkoutUrl: string,
-  params: Record<string, string>,
-): string {
-  const encodedParams = Buffer.from(JSON.stringify(params)).toString('base64url')
-  const encodedTarget = Buffer.from(checkoutUrl).toString('base64url')
-  return `${serverUrl}/api/payments/corvuspay-redirect?d=${encodedParams}&t=${encodedTarget}`
 }

@@ -1,136 +1,76 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
-import { refundPayment, partialRefundPayment, type RefundConfig } from '../refund'
-import { PaymentError } from '../utils/errors'
+import { it, expect, vi, afterEach } from 'vitest'
+import type { Agent } from 'undici'
+import { refundPayment, partialRefundPayment, REFUND_REQUEST_TIMEOUT_MS } from '../refund'
+import * as tls from '../utils/tls'
 
-// Mock config using legacy literals → triggers mock mode in non-prod NODE_ENV.
-const mockConfig: RefundConfig = {
-  storeId: 'test-store-id',
-  secretKey: 'test-secret-key',
-  currency: 'RSD',
-  testMode: true,
-}
+const config = { storeId: 'fixture', secretKey: 'secret', testMode: true }
+const close = vi.fn(async () => {})
+const dispatcher = { close } as unknown as Agent
+const issue = (changes = {}, amount = 5.01) =>
+  refundPayment({ ...config, dispatcher, ...changes }, 'reference', amount)
 
-// Real-looking config WITHOUT an mTLS cert — must fail closed.
-const realConfigNoCert: RefundConfig = {
-  storeId: '12345',
-  secretKey: 'real-secret-key-abc',
-  currency: 'RSD',
-  testMode: true,
-}
+afterEach(() => {
+  vi.restoreAllMocks()
+  close.mockClear()
+})
 
-describe('CorvusPay refundPayment', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
+it.each([
+  {testMode: undefined}, {testMode: 'false'}, {mode:'mock'}, {currency:'EUR'},
+  {dispatcher:undefined}, {dispatcher:undefined, certificateBase64:'bad', certificatePassword:'bad'},
+])('rejects invalid configuration before sending %j', async changes => {
+  const fetch = vi.spyOn(globalThis, 'fetch')
+  await expect(issue(changes)).rejects.toMatchObject({details:{outcome:'not_sent'}})
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it.each([0, NaN, -1, 0.001])('rejects invalid amount %s', async amount => {
+  await expect(issue({},amount)).rejects.toMatchObject({details:{outcome:'not_sent'}})
+})
+
+it.each([
+  [401,'<response><response-code>0</response-code></response>'],
+  [502,'proxy error'], [200,'<response/>'], [200,'<errors/>'],
+  [200,'<response><response-code>?</response-code></response>'],
+  [200,'<response><response-code>0</response-code>'],
+  [200,'<response><response-code>0</response-code><response-code>1</response-code></response>'],
+  [200,'<response><response-code>0</response-code><response_code>0</response_code></response>'],
+] as const)('reports unknown for HTTP %s and %s', async (status,xml) => {
+  vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(xml,{status}))
+  await expect(issue()).rejects.toMatchObject({details:{outcome:'unknown',orderNumber:'reference'}})
+})
+
+it.each(['TimeoutError','AbortError','TypeError'])('keeps the refund pending on %s',async name=>{
+  const timeout = vi.spyOn(AbortSignal,'timeout')
+  vi.spyOn(globalThis,'fetch').mockRejectedValue(new DOMException('failed',name))
+  await expect(issue()).rejects.toMatchObject({
+    code:name==='TypeError'?'REFUND_UNVERIFIABLE':'REFUND_TIMEOUT', details:{outcome:'unknown'},
   })
+  expect(timeout).toHaveBeenCalledWith(REFUND_REQUEST_TIMEOUT_MS)
+})
 
-  it('returns success in mock mode (legacy literal credentials)', async () => {
-    const result = await refundPayment(mockConfig, 'order-789', 5000)
+it.each(['<errors><description>Rejected</description></errors>',
+  '<trans-status><response-code>55</response-code></trans-status>'])('recognizes refusal %s', async xml=>{
+  vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(xml))
+  expect(await issue()).toMatchObject({success:false,error:expect.any(String)})
+})
 
-    expect(result.success).toBe(true)
-    expect(result.refundId).toBeDefined()
-    expect(result.refundId).toMatch(/^mock-refund-\d+$/)
-    expect(result.error).toBeUndefined()
-  })
+it('uses the original mode, sends two decimal places and never fabricates an id',async()=>{
+  const send = vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response('<response><response_code>00</response_code></response>'))
+  expect(await issue({testMode:false})).toEqual({success:true})
+  const [url,init]=send.mock.calls[0]
+  expect(url).toBe('https://cps.corvus.hr/refund')
+  expect((init?.body as URLSearchParams).get('amount')).toBe('5.01')
+  expect(close).not.toHaveBeenCalled()
+})
 
-  it('partialRefundPayment succeeds in mock mode', async () => {
-    const result = await partialRefundPayment(mockConfig, 'order-123', 1000)
-    expect(result.success).toBe(true)
-    expect(result.refundId).toMatch(/^mock-partial-refund-\d+$/)
-  })
-
-  it('generates unique refundIds', async () => {
-    const result1 = await refundPayment(mockConfig, 'a', 1000)
-    await new Promise((r) => setTimeout(r, 5))
-    const result2 = await refundPayment(mockConfig, 'b', 2000)
-
-    expect(result1.refundId).not.toBe(result2.refundId)
-  })
-
-  it('fails closed when no mTLS certificate is configured', async () => {
-    // No dispatcher, no cert → must throw a structured PaymentError, not
-    // silently issue a plaintext request.
-    await expect(refundPayment(realConfigNoCert, 'order-nocert', 1000)).rejects.toBeInstanceOf(
-      PaymentError,
-    )
-    await expect(refundPayment(realConfigNoCert, 'order-nocert', 1000)).rejects.toMatchObject({
-      code: 'REFUND_MTLS_MISSING',
-    })
-  })
-
-  it('returns error on non-ok HTTP response', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response('Unauthorized', { status: 401, statusText: 'Unauthorized' }),
-    )
-
-    const result = await refundPayment(
-      {
-        ...realConfigNoCert,
-        // Skip cert enforcement by supplying a bogus dispatcher the tests never
-        // actually use; fetch is mocked.
-        dispatcher: {} as never,
-      },
-      'order-401',
-      1000,
-    )
-
-    expect(result.success).toBe(false)
-    expect(result.error).toContain('401')
-    fetchSpy.mockRestore()
-  })
-
-  it('returns error when XML response contains <errors><description>', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        '<?xml version="1.0"?><errors><description>Invalid order</description></errors>',
-        { status: 200, headers: { 'Content-Type': 'application/xml' } },
-      ),
-    )
-
-    const result = await refundPayment(
-      { ...realConfigNoCert, dispatcher: {} as never },
-      'order-err',
-      1000,
-    )
-
-    expect(result.success).toBe(false)
-    expect(result.error).toContain('Invalid order')
-    fetchSpy.mockRestore()
-  })
-
-  it('returns success with approval code on valid XML response', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        '<?xml version="1.0"?><trans-status><response-code>0</response-code><approval-code>ABC123</approval-code></trans-status>',
-        { status: 200, headers: { 'Content-Type': 'application/xml' } },
-      ),
-    )
-
-    const result = await refundPayment(
-      { ...realConfigNoCert, dispatcher: {} as never },
-      'order-ok',
-      5000,
-    )
-
-    expect(result.success).toBe(true)
-    expect(result.refundId).toBe('ABC123')
-    fetchSpy.mockRestore()
-  })
-
-  it('reports declined refund when response_code is non-zero', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        '<?xml version="1.0"?><trans-status><response-code>55</response-code></trans-status>',
-        { status: 200, headers: { 'Content-Type': 'application/xml' } },
-      ),
-    )
-
-    const result = await refundPayment(
-      { ...realConfigNoCert, dispatcher: {} as never },
-      'order-55',
-      1000,
-    )
-    expect(result.success).toBe(false)
-    expect(result.error).toContain('response_code=55')
-    fetchSpy.mockRestore()
-  })
+it('closes owned agents on success and transport error',async()=>{
+  vi.spyOn(tls,'createCorvusPayDispatcher').mockReturnValue(dispatcher)
+  const send = vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(new Response(
+    '<trans-status><response-code>0</response-code><approval-code>approval</approval-code></trans-status>',
+  )).mockRejectedValueOnce(new Error())
+  const partial = () => partialRefundPayment({...config,certificateBase64:'fixture',certificatePassword:'fixture'},'reference',1)
+  expect(await partial()).toEqual({success:true,refundId:'approval'})
+  expect(send.mock.calls[0][0]).toBe('https://testcps.corvus.hr/partial_refund')
+  await expect(partial()).rejects.toMatchObject({details:{outcome:'unknown'}})
+  expect(close).toHaveBeenCalledTimes(2)
 })

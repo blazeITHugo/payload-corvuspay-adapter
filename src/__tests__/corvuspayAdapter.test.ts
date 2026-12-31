@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   calculateSignature,
   verifySignature,
@@ -51,6 +51,10 @@ describe('calculateSignature', () => {
 describe('verifySignature', () => {
   const secret = 'test-key'
   const params = { store_id: '1', amount: '500.00' }
+
+  it.each([undefined, null, 123, 'é'.repeat(64), 'x'.repeat(64)])('rejects malformed %s', value => {
+    expect(verifySignature(params, value, secret)).toBe(false)
+  })
 
   it('returns true for valid signature', () => {
     const sig = calculateSignature(params, secret)
@@ -204,15 +208,15 @@ const SUCCESS_XML = `<?xml version="1.0" encoding="UTF-8"?>
   <currency-code>941</currency-code>
   <cc-type>visa</cc-type>
   <card-details>400000xxxx0000</card-details>
-  <reference-number>000006702920</reference-number>
+  <reference-number>REFERENCE</reference-number>
   <approval-code>A12345</approval-code>
   <acquirer-code>13</acquirer-code>
   <transaction-type>0</transaction-type>
   <installments-number></installments-number>
-  <cardholder-name>Hugo</cardholder-name>
-  <cardholder-surname>Blaze</cardholder-surname>
+  <cardholder-name>Test</cardholder-name>
+  <cardholder-surname>Buyer</cardholder-surname>
   <cardholder-country>Serbia</cardholder-country>
-  <cardholder-email>hugo@blazeit.sk</cardholder-email>
+  <cardholder-email>buyer@example.com</cardholder-email>
 </trans-status>`
 
 const ILLEGAL_OPERATION_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -253,7 +257,7 @@ describe('getPaymentStatus', () => {
     expect(result.responseCode).toBe(0)
     expect(result.ccType).toBe('visa')
     expect(result.cardDetails).toBe('400000xxxx0000')
-    expect(result.referenceNumber).toBe('000006702920')
+    expect(result.referenceNumber).toBe('REFERENCE')
     expect(result.approvalCode).toBe('A12345')
     expect(result.acquirerCode).toBe(13)
     expect(result.currencyCode).toBe('941')
@@ -296,7 +300,7 @@ describe('getPaymentStatus', () => {
 
     await expect(
       getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
-    ).rejects.toThrow(/Illegal operation/)
+    ).rejects.toMatchObject({code: 'STATUS_UNVERIFIABLE'})
   })
 
   it('throws when XML lacks a <trans-status> root', async () => {
@@ -306,7 +310,7 @@ describe('getPaymentStatus', () => {
 
     await expect(
       getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
-    ).rejects.toThrow(/missing <trans-status>/)
+    ).rejects.toMatchObject({code: 'STATUS_UNVERIFIABLE'})
   })
 
   it('throws on network timeout (AbortError)', async () => {
@@ -374,3 +378,13 @@ describe('PaymentError (shared)', () => {
     expect(err.cause).toBe(original)
   })
 })
+
+it.each(['order-number', 'transaction-amount', 'response-code', 'currency-code', 'status'])(
+  'treats a missing %s as unverifiable', async key => {
+    const xml = SUCCESS_XML.replace(new RegExp('<' + key + '>.*?</' + key + '>'), '')
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(xml))
+    await expect(getPaymentStatus('store','secret','ORD-1','RSD',true,mockDispatcher))
+      .rejects.toMatchObject({code: 'STATUS_UNVERIFIABLE'})
+    vi.restoreAllMocks()
+  },
+)

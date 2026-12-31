@@ -1,3 +1,4 @@
+import { createSecureContext } from 'node:tls'
 import { Agent } from 'undici'
 
 /**
@@ -14,10 +15,8 @@ export function createCorvusPayDispatcher(
   certificateBase64: string,
   certificatePassword: string,
 ): Agent {
-  return new Agent({
-    connect: {
-      pfx: Buffer.from(certificateBase64, 'base64'),
-      passphrase: certificatePassword,
-    },
-  })
+  const connect = { pfx: Buffer.from(certificateBase64, 'base64'), passphrase: certificatePassword }
+  // Agent otherwise defers PFX parsing until the first request.
+  createSecureContext(connect)
+  return new Agent({ connect })
 }

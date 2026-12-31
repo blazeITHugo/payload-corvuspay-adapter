@@ -1,215 +1,100 @@
-import { XMLParser } from 'fast-xml-parser'
 import type { Agent } from 'undici'
-import { getApiUrl, formatAmount, formatCorvusTimestamp, getNumericCurrencyCode } from './utils/api'
+import { PaymentError, type RefundResult } from 'payload-payment-shared'
+import { getApiUrl, formatAmount, formatCorvusTimestamp } from './utils/api'
 import { calculateSha1Hash } from './utils/signature'
-import { PaymentError } from './utils/errors'
 import { createCorvusPayDispatcher } from './utils/tls'
-import { resolvePaymentMode, type PaymentMode } from 'payload-payment-shared'
+import { envelope, readString } from './utils/xml'
 
-export interface RefundResult {
-  success: boolean
-  refundId?: string
-  error?: string
-}
+export type { RefundResult }
 
-/**
- * Config for CorvusPay Management API refund calls.
- *
- * Per Integration Manual §4.1.10, the /refund and /partial_refund
- * endpoints require:
- *
- *   - mTLS: a client certificate issued by Corvus Pay d.o.o. (PFX + password)
- *   - SHA1 `hash` param over `secretKey + order_number + store_id + currency_code + timestamp + version`
- *   - `application/x-www-form-urlencoded` POST body
- *   - XML response (parsed with `fast-xml-parser`)
- *
- * The old implementation used HMAC-SHA256, JSON, and no client cert. It
- * would fail at TLS handshake against the real CorvusPay Management
- * endpoint. Do not regress to that shape.
- */
 export interface RefundConfig {
   storeId: string
   secretKey: string
-  /**
-   * Alphabetic ISO 4217 code (e.g. 'RSD'). Required for the SHA1 hash —
-   * CorvusPay uses numeric codes ('941' etc.) internally; we resolve
-   * via `getNumericCurrencyCode`.
-   */
-  currency?: string
-  testMode?: boolean
-  /**
-   * Optional pre-built undici Agent with the merchant PFX. If omitted we
-   * build one per call from `certificateBase64` / `certificatePassword`.
-   * Prefer passing a shared dispatcher from the adapter factory so TLS
-   * sessions are reused.
-   */
+  currency?: 'RSD'
+  /** Must match the original transaction. No environment fallback. */
+  testMode: boolean
+  /** A caller-supplied mTLS agent remains the caller's responsibility. */
   dispatcher?: Agent
   certificateBase64?: string
   certificatePassword?: string
-  /** Explicit mock flag. If set or legacy literals pass, mock mode is active. */
-  mode?: PaymentMode
 }
 
-const xmlParser = new XMLParser({
-  ignoreAttributes: true,
-  parseAttributeValue: false,
-  parseTagValue: false,
-  trimValues: true,
-})
+export const REFUND_REQUEST_TIMEOUT_MS = 30_000
 
-type XmlNode = Record<string, string | number | null | undefined>
-
-function readString(node: XmlNode, key: string): string | undefined {
-  const raw = node[key]
-  if (raw === null || raw === undefined || raw === '') return undefined
-  return String(raw)
-}
-
-async function callManagementApi(
+async function send(
   config: RefundConfig,
   endpoint: 'refund' | 'partial_refund',
   orderNumber: string,
   amount: number,
 ): Promise<RefundResult> {
-  const { storeId, secretKey, currency = 'RSD', testMode = false } = config
-
-  const mode = resolvePaymentMode({
-    mode: config.mode,
-    merchantId: storeId,
-    secret: secretKey,
+  const notSent = (code: string) => new PaymentError('Invalid CorvusPay refund configuration or input', {
+    code, details: { outcome: 'not_sent', endpoint, orderNumber },
   })
+  const { storeId, secretKey, currency = 'RSD', testMode } = config
+  if (typeof testMode !== 'boolean' || 'mode' in config) throw notSent('REFUND_MODE_REQUIRED')
+  if (currency !== 'RSD') throw notSent('REFUND_CURRENCY_UNSUPPORTED')
+  if (!storeId?.trim() || !secretKey?.trim() || !orderNumber?.trim() || !Number.isFinite(amount) ||
+      amount <= 0 || !Number.isSafeInteger(Math.round(amount * 100)) || Number(formatAmount(amount)) !== amount)
+    throw notSent('REFUND_INVALID_INPUT')
 
-  if (mode === 'mock') {
-    return {
-      success: true,
-      refundId: `mock-${endpoint.replace('_', '-')}-${Date.now()}`,
+  let dispatcher = config.dispatcher
+  if (!dispatcher) {
+    if (!config.certificateBase64 || !config.certificatePassword) throw notSent('REFUND_MTLS_MISSING')
+    try {
+      dispatcher = createCorvusPayDispatcher(config.certificateBase64, config.certificatePassword)
+    } catch {
+      throw notSent('REFUND_MTLS_INVALID')
     }
   }
 
-  // Build or acquire the mTLS dispatcher. If missing, fail closed — the
-  // old behaviour (no cert ⇒ plain HTTPS request) would bomb at the TLS
-  // handshake against real CorvusPay and surface as a cryptic network error.
-  let dispatcher: Agent
-  if (config.dispatcher) {
-    dispatcher = config.dispatcher
-  } else if (config.certificateBase64 && config.certificatePassword) {
-    dispatcher = createCorvusPayDispatcher(config.certificateBase64, config.certificatePassword)
-  } else {
-    throw new PaymentError(
-      'CorvusPay refund requires a mTLS client certificate. Pass `dispatcher` or `certificateBase64`+`certificatePassword`.',
-      { code: 'REFUND_MTLS_MISSING', details: { endpoint, orderNumber } },
-    )
-  }
-
-  const apiUrl = getApiUrl(testMode)
-  const version = '1.6'
   const timestamp = formatCorvusTimestamp()
-  const currencyCode = getNumericCurrencyCode(currency)
-
-  // §4.1.10: hash = SHA1(key + order_number + store_id + currency_code + timestamp + version)
-  const hashInput = `${secretKey}${orderNumber}${storeId}${currencyCode}${timestamp}${version}`
-  const hash = calculateSha1Hash(hashInput)
-
+  const version = '1.6'
+  const hash = calculateSha1Hash(secretKey + orderNumber + storeId + '941' + timestamp + version)
   const body = new URLSearchParams({
-    store_id: storeId,
-    order_number: orderNumber,
-    currency_code: currencyCode,
-    amount: formatAmount(amount),
-    timestamp,
-    version,
-    hash,
+    store_id: storeId, order_number: orderNumber, currency_code: '941',
+    amount: formatAmount(amount), timestamp, version, hash,
   })
 
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 30_000)
-
-  let response: Response
   try {
-    response = await fetch(`${apiUrl}${endpoint}`, {
+    const response = await fetch(getApiUrl(testMode) + endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
-      signal: controller.signal,
-      dispatcher,
+      redirect: 'error',
+      signal: AbortSignal.timeout(REFUND_REQUEST_TIMEOUT_MS),
+      dispatcher, body,
     } as RequestInit & { dispatcher: Agent })
+    const xml = await response.text()
+    if (!response.ok) throw new Error('HTTP error')
+    const { name, fields } = envelope(xml)
+    const description = readString(fields, 'description')
+    if (name === 'errors' && description) return { success: false, error: description }
+    if (name !== 'trans-status' && name !== 'response') throw new Error('Unexpected root')
+    if ('response-code' in fields && 'response_code' in fields) throw new Error('Ambiguous code')
+    const code = readString(fields, 'response-code') ?? readString(fields, 'response_code')
+    if (!code || !/^\d+$/.test(code)) throw new Error('Missing code')
+    if (code !== '0' && code !== '00') {
+      if (/^0+$/.test(code)) throw new Error('Unknown code')
+      return { success: false, error: 'Refund declined, response_code=' + code }
+    }
+    const refundId = readString(fields, 'approval-code') ?? readString(fields, 'approval_code')
+    return { success: true, ...(refundId && { refundId }) }
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new PaymentError('CorvusPay refund request timed out (30s)', {
-        code: 'REFUND_TIMEOUT',
-        details: { endpoint, orderNumber },
-      })
-    }
-    throw new PaymentError(
-      `CorvusPay refund request failed: ${error instanceof Error ? error.message : String(error)}`,
-      {
-        code: 'REFUND_NETWORK_ERROR',
-        details: { endpoint, orderNumber },
-        cause: error,
-      },
-    )
+    const timeout = error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name)
+    throw new PaymentError('Refund outcome unknown. Check the merchant portal before retrying.', {
+      code: timeout ? 'REFUND_TIMEOUT' : 'REFUND_UNVERIFIABLE',
+      details: { outcome: 'unknown', orderNumber, endpoint },
+    })
   } finally {
-    clearTimeout(timeoutId)
-  }
-
-  if (!response.ok) {
-    const text = await response.text().catch(() => '')
-    return {
-      success: false,
-      error: `CorvusPay API error ${response.status}: ${text || response.statusText}`,
-    }
-  }
-
-  const xmlText = await response.text()
-  const parsed = xmlParser.parse(xmlText) as Record<string, unknown>
-
-  // Error envelope per §6.4.2: <errors><description>…</description></errors>
-  if (parsed.errors) {
-    const errors = parsed.errors as XmlNode
-    const description = readString(errors, 'description') ?? 'Unknown CorvusPay error'
-    return {
-      success: false,
-      error: `CorvusPay refund error: ${description}`,
-    }
-  }
-
-  // Success envelope typically <trans-status> with approval / response_code
-  const status = (parsed['trans-status'] as XmlNode | undefined) ?? (parsed.response as XmlNode | undefined)
-  const approvalCode = status ? readString(status, 'approval-code') || readString(status, 'approval_code') : undefined
-  const responseCode = status ? readString(status, 'response-code') || readString(status, 'response_code') : undefined
-
-  // CorvusPay uses `response-code` "0" for success, otherwise the code
-  // indicates a bank/gateway rejection.
-  if (responseCode && responseCode !== '0' && responseCode !== '00') {
-    return {
-      success: false,
-      error: `CorvusPay refund declined: response_code=${responseCode}`,
-    }
-  }
-
-  return {
-    success: true,
-    refundId: approvalCode || `corvuspay-refund-${orderNumber}-${Date.now()}`,
+    if (!config.dispatcher) await dispatcher.close().catch(() => undefined)
   }
 }
 
-/**
- * Full refund via CorvusPay Management API /refund (§4.1.10).
- */
-export async function refundPayment(
-  config: RefundConfig,
-  orderNumber: string,
-  amount: number,
-): Promise<RefundResult> {
-  return callManagementApi(config, 'refund', orderNumber, amount)
+/** Amount in major RSD units for compatibility with 0.4. */
+export function refundPayment(config: RefundConfig, orderNumber: string, amount: number) {
+  return send(config, 'refund', orderNumber, amount)
 }
 
-/**
- * Partial refund via CorvusPay Management API /partial_refund (§4.1.10).
- */
-export async function partialRefundPayment(
-  config: RefundConfig,
-  orderNumber: string,
-  amount: number,
-): Promise<RefundResult> {
-  return callManagementApi(config, 'partial_refund', orderNumber, amount)
+/** Amount in major RSD units for compatibility with 0.4. */
+export function partialRefundPayment(config: RefundConfig, orderNumber: string, amount: number) {
+  return send(config, 'partial_refund', orderNumber, amount)
 }

@@ -19,7 +19,6 @@ export {
   getNumericCurrencyCode,
   getPaymentStatus,
   buildCheckoutRedirectUrl,
-  buildPostRedirectUrl,
 } from './api'
 export { resolveCustomerId } from './resolveCustomerId'
 // NOTE: MOCK_STORE_ID / MOCK_SECRET_KEY are *not* part of the public
