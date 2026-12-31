@@ -13,7 +13,8 @@ import {
 } from 'payload-payment-shared'
 import { requireVerification, routeBase, type Settings } from './settings'
 import type { CheckoutContext } from './types'
-import { calculateSignature } from './utils/signature'
+import { buildCartDescription } from './utils/api'
+import { calculateSignature, checkoutKey } from './utils/signature'
 
 function cents(value: number, max = Number.MAX_SAFE_INTEGER) {
   if (!Number.isSafeInteger(value) || value < 0 || value > max)
@@ -115,6 +116,13 @@ export const initiate =
           computed: amount / 100,
           currency: 'RSD',
         })
+        const description = buildCartDescription(cart.items.map(({ product, variant, quantity }) => {
+          const title = typeof product === 'object' && product ? product.title || product.name : ''
+          const options = typeof variant === 'object' && variant ? variant.options : undefined
+          const labels = Array.isArray(options) ? options.map((option) => option?.label) : []
+          const name = [title, ...labels].filter((part) => typeof part === 'string' && part).join(' — ')
+          return { name: name || 'Item', quantity }
+        }))
         const tx = await payload.create({
           collection: transactionsSlug,
           req,
@@ -138,7 +146,7 @@ export const initiate =
               storeId: config.storeId,
               test: config.testMode,
               mock: config.mock,
-              snapshot: { ...lines, discount, shipping, shippingAddress: address },
+              snapshot: { ...lines, description, discount, shipping, shippingAddress: address },
             },
           },
         })
@@ -161,7 +169,7 @@ export const initiate =
           locale: config.locale ?? 'rs',
         })
     } else {
-      const token = calculateSignature({ checkout: orderNumber }, config.secretKey)
+      const token = calculateSignature({ checkout: orderNumber }, checkoutKey(config.secretKey))
       redirect = base + '/redirect?' + new URLSearchParams({ order_number: orderNumber, token })
     }
     return { message: 'Payment created', transactionID, redirect, orderNumber }

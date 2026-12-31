@@ -5,7 +5,7 @@ import { initiate } from './initiate'
 import { lookup, settle } from './settlement'
 import { requireVerification, routeBase, type Settings } from './settings'
 import { authenticate, validReference } from './verification'
-import { buildCheckoutParams, verifySignature } from './utils/signature'
+import { buildCheckoutParams, checkoutKey, verifySignature } from './utils/signature'
 import {
   getCheckoutUrl,
   formatAmount,
@@ -28,36 +28,50 @@ const escape = (value: string) =>
     .replaceAll("'", '&#39;')
 
 async function redirect(config: Settings, req: PayloadRequest) {
+  requireVerification(config)
   const { order_number, token, t, target } = req.query
   if (
     t != null ||
     target != null ||
     !validReference(order_number) ||
-    !verifySignature({ checkout: order_number }, token, config.secretKey)
+    !verifySignature({ checkout: order_number }, token, checkoutKey(config.secretKey))
   )
     return failure(400)
-  requireVerification(config)
   const tx = await lookup(config, req, order_number)
   if (config.mock || tx.status !== 'pending' || tx.order) return failure(409)
+  const created = Date.parse(tx.createdAt)
+  if (!Number.isFinite(created) || Date.now() >= created + 30 * 60_000) return failure(410)
   // Never take a URL or form fields from the caller.
   const action = getCheckoutUrl(config.testMode)
   if (action !== CORVUSPAY_CHECKOUT_URL && action !== CORVUSPAY_CHECKOUT_URL_TEST)
     return failure(400)
   const base = routeBase(config, req)
-  const country = tx.corvuspay.snapshot.shippingAddress?.country
+  const { shippingAddress, description } = tx.corvuspay.snapshot
+  const prefill = (key: string) => {
+    const value = shippingAddress?.[key] || tx.billingAddress?.[key]
+    return typeof value === 'string' ? value.trim() : ''
+  }
+  const country = prefill('country').toUpperCase()
+  const countryCode = /^[A-Z]{2}$/.test(country) ? country : 'RS'
   const fields = buildCheckoutParams(
     config.storeId,
     order_number,
     formatAmount(tx.amount / 100),
     'RSD',
-    'Order ' + tx.id,
+    description || 'Order items',
     config.lang ?? 'sr',
     false,
     config.secretKey,
     {
       cardholder_email: tx.customerEmail,
-      cardholder_country_code:
-        typeof country === 'string' && /^[A-Z]{2}$/.test(country) ? country : 'RS',
+      cardholder_country_code: countryCode,
+      cardholder_country: countryCode,
+      cardholder_name: prefill('firstName'),
+      cardholder_surname: prefill('lastName'),
+      cardholder_address: prefill('addressLine1'),
+      cardholder_city: prefill('city'),
+      cardholder_zip_code: prefill('postalCode'),
+      cardholder_phone: prefill('phone'),
       success_url: config.successUrl ?? base + '/return',
       cancel_url: config.cancelUrl ?? base + '/cancel',
     },
@@ -73,7 +87,7 @@ async function redirect(config: Settings, req: PayloadRequest) {
     headers: {
       ...headers,
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'; form-action ${action}`,
+      'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'`,
     },
   })
 }
@@ -119,37 +133,51 @@ async function start(config: Settings, req: PayloadRequest) {
   return Response.json(result, { headers })
 }
 
+function landing(
+  config: Settings, req: PayloadRequest, page: 'success' | 'cancel' | 'pending', reference?: string,
+) {
+  const base = routeBase(config, req)
+  const target = new URL(config.storefrontUrls?.[page] ?? '/?payment=' + page, base)
+  if (target.protocol !== 'https:' && !(config.testMode && target.protocol === 'http:'))
+    return failure(503)
+  // Fragments are never sent in HTTP requests or Referer headers.
+  if (reference) target.hash = new URLSearchParams({ order_number: reference }).toString()
+  return new Response(null, { status: 303, headers: { ...headers, Location: target.href } })
+}
+
 export function endpoints(config: Settings): Endpoint[] {
   const route = (method: 'get' | 'post', path: string): Endpoint => ({
     method,
     path,
     async handler(req) {
+      const browser = (path === '/return' || path === '/cancel') &&
+        (req.headers?.get('sec-fetch-mode') === 'navigate' || req.headers?.get('accept')?.includes('text/html'))
+      const unavailable = (status: number) => browser ? landing(config, req, 'pending') : failure(status)
       let reference: unknown
       try {
         if (path === '/start') return await start(config, req)
         if (path === '/redirect') return await redirect(config, req)
-        if (path === '/cancel') return new Response('Checkout cancelled.', { headers })
+        if (path === '/cancel') return browser
+          ? landing(config, req, 'cancel')
+          : Response.json({ status: 'cancelled' }, { headers })
         const data = await body(req)
-        if (!data || typeof data !== 'object') return failure(400)
+        if (!data || typeof data !== 'object') return unavailable(400)
         reference = data.order_number
         const webhook = path === '/webhook'
         const proof = authenticate(config, data, webhook ? 'webhook' : 'return')
         const { status } = await settle(config, req, proof)
         if (webhook) return Response.json({ status: 'OK' }, { headers })
-        if (method === 'post') return Response.json({ status }, { headers })
-        return new Response(
-          status === 'paid' ? 'Payment confirmed.' : 'Duplicate payment. Contact the store.',
-          {
-            headers: { ...headers, 'Content-Type': 'text/plain; charset=utf-8' },
-          },
-        )
+        if (browser) return status === 'paid'
+          ? landing(config, req, 'success', proof.orderNumber)
+          : landing(config, req, 'pending')
+        return Response.json({ status }, { headers })
       } catch (error) {
         if (error instanceof PaymentError && error.status === 403) {
           req.payload.logger.warn(
             { path, orderNumber: validReference(reference) ? reference : undefined },
             'Invalid CorvusPay signature',
           )
-          return failure(403)
+          return unavailable(403)
         }
         if (path === '/redirect' || path === '/start')
           req.payload.logger.error(
@@ -161,7 +189,7 @@ export function endpoints(config: Settings): Endpoint[] {
             },
             'CorvusPay checkout unavailable',
           )
-        return failure(503)
+        return unavailable(503)
       }
     },
   })
@@ -171,6 +199,7 @@ export function endpoints(config: Settings): Endpoint[] {
     route('post', '/return'),
     route('post', '/webhook'),
     route('get', '/cancel'),
+    route('post', '/cancel'),
   ]
   if (config.slugs.carts !== 'carts') routes.push(route('post', '/start'))
   return routes

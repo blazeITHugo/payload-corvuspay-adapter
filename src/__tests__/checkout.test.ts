@@ -32,7 +32,7 @@ function fixture(options: Partial<CorvusPayAdapterArgs> = {}) {
     findByID: vi.fn(async ({ collection }) =>
       collection === (options.slugMap?.carts ?? 'carts') ? cart : tx,
     ),
-    create: vi.fn(async ({ data }) => Object.assign(tx, structuredClone(data), { id: 7 })),
+    create: vi.fn(async ({ data }) => Object.assign(tx, structuredClone(data), { id: 7, createdAt: new Date().toISOString() })),
     update: vi.fn(async ({ data }) =>
       Object.assign(tx, { ...data, corvuspay: { ...tx.corvuspay, ...data.corvuspay } }),
     ),
@@ -217,7 +217,7 @@ it('records and reports a paid sibling even after cart deletion without decremen
     .mockResolvedValueOnce({ docs: [] })
     .mockResolvedValueOnce({ docs: [{ id: 1, order: 9 }] })
   const result = await route('/return', signed())
-  expect(await result.text()).toContain('Duplicate')
+  expect(await result.json()).toEqual({ status: 'duplicate' })
   expect(report).toHaveBeenCalledWith(
     expect.objectContaining({ transactionId: 7, sibling: { transactionId: 1, orderId: 9 } }),
     expect.anything(),
@@ -275,9 +275,7 @@ it('interstitial rejects target overrides and escapes server-provided values', a
     expect((await route('/redirect', { ...fields, t })).status).toBe(400)
   expect((await route('/redirect', { ...fields, token: 'bad' })).status).toBe(400)
   const result = await route('/redirect', fields)
-  expect(result.headers.get('Content-Security-Policy')).toContain(
-    'form-action https://wallet.test.corvuspay.com/checkout/',
-  )
+  expect(result.headers.get('Content-Security-Policy')).not.toContain('form-action')
   expect(await result.text()).toContain('&quot;&gt;&lt;script&gt;')
 })
 
@@ -461,4 +459,54 @@ it('applies order field limits at checkout and flags legacy address problems wit
   expect(payload.logger.error).toHaveBeenCalledWith(expect.objectContaining({
     orderNumber: tx.corvuspay.orderNumber,
   }), expect.stringMatching(/address/i))
+})
+
+it.each(['get', 'post'])('redirects browser %s to configured storefront URLs only', async (method) => {
+  const { start, tx, signed, req, adapter } = fixture({
+    storefrontUrls: { success: '/thanks', cancel: '/basket', pending: '/check' },
+  })
+  await start()
+  const navigate = (path: string, changes = {}) => {
+    const data = { ...signed(), next: 'https://other.example.com', ...changes }
+    return adapter.endpoints!.find((e) => e.path === path && e.method === method)!.handler(
+      Object.assign(req, {
+        method: method.toUpperCase(), headers: new Headers({ Accept: 'text/html' }),
+        query: data, json: async () => data,
+      }),
+    )
+  }
+  const cancel = await navigate('/cancel')
+  expect(cancel.status).toBe(303)
+  expect(cancel.headers.get('location')).toBe('https://shop.example.com/basket')
+  expect(tx.status).toBe('pending')
+  const bad = await navigate('/return', { signature: 'bad' })
+  expect(bad.status).toBe(303)
+  expect(bad.headers.get('location')).toBe('https://shop.example.com/check')
+  Object.assign(tx, { status: 'succeeded', order: 9 })
+  const result = await navigate('/return')
+  expect(result.status).toBe(303)
+  expect(result.headers.get('referrer-policy')).toBe('no-referrer')
+  expect(result.headers.get('location')).toBe('https://shop.example.com/thanks#order_number=' + tx.corvuspay.orderNumber)
+})
+
+it('expires checkout forms, derives the token key and prefills a signed cart and address', async () => {
+  const { start, data, route, tx, product } = fixture()
+  Object.assign(product, { title: 'Example' })
+  Object.assign(data.shippingAddress, { firstName: 'Test', lastName: 'Buyer', addressLine1: 'Street',
+    postalCode: '11111', phone: '123', country: 'RS' })
+  const fields = Object.fromEntries(new URL((await start()).redirect).searchParams)
+  expect(fields.token).not.toBe(calculateSignature({ checkout: fields.order_number }, credentials.secretKey))
+  const html = await (await route('/redirect', fields)).text()
+  for (const [name, value] of Object.entries({
+    cart: '2x Example', cardholder_name: 'Test', cardholder_surname: 'Buyer', cardholder_address: 'Street',
+    cardholder_city: 'City', cardholder_zip_code: '11111', cardholder_phone: '123', cardholder_country: 'RS',
+  })) expect(html).toContain('name="' + name + '" value="' + value + '"')
+  tx.createdAt = new Date(Date.now() - 31 * 60000).toISOString()
+  expect((await route('/redirect', fields)).status).toBe(410)
+})
+
+it('allows sandbox config generation without secrets but refuses checkout at first use', async () => {
+  const { start } = fixture({ storeId: '', secretKey: '', mode: 'mock' })
+  await expect(start()).rejects.toThrow(/credentials/)
+  expect(() => corvuspayAdapter({ storeId: '', secretKey: '' })).toThrow(/credentials/)
 })

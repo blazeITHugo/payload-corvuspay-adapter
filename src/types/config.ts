@@ -38,6 +38,8 @@ export interface CorvusPayAdapterArgs extends PaymentAdapterArgs {
   serverUrl?: string
   successUrl?: string
   cancelUrl?: string
+  /** Browser destinations after the package handles a callback. */
+  storefrontUrls?: Partial<Record<'success' | 'cancel' | 'pending', string>>
   /** Locale on the mock browser return. */
   locale?: string
   slugMap?: Partial<CollectionSlugMap>

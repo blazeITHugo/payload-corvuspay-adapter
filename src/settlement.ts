@@ -18,6 +18,8 @@ type Transaction = Record<string, unknown> & {
   id: number
   status: string
   amount: number
+  createdAt: string
+  billingAddress?: Record<string, unknown>
   customerEmail: string
   items: Pick<TransactionLine, 'product' | 'variant' | 'quantity'>[]
   corvuspay: {
@@ -29,6 +31,7 @@ type Transaction = Record<string, unknown> & {
     duplicateOrder?: number
     snapshot: {
       items: TransactionLine[]
+      description?: string
       subtotalMinor: number
       shipping: number
       discount: number

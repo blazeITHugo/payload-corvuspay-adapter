@@ -85,6 +85,7 @@ export interface CorvusPayCheckoutRequest {
    * Cardholder country code (MANDATORY - ISO 3166-1 alpha-2)
    */
   cardholder_country_code: string
+  cardholder_country?: string
 
   /**
    * Cardholder phone (optional)

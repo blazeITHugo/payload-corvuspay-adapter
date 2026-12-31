@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'crypto'
+import { createHmac, hkdfSync, timingSafeEqual } from 'crypto'
 
 /**
  * Calculate HMAC-SHA256 signature for CorvusPay
@@ -97,4 +97,8 @@ export function buildCheckoutParams(
   params.signature = calculateSignature(params, secretKey)
 
   return params
+}
+
+export function checkoutKey(secret: string) {
+  return Buffer.from(hkdfSync('sha256', secret, '', 'corvuspay/redirect/v1', 32)).toString('hex')
 }

@@ -12,7 +12,7 @@ export type Settings = CorvusPayAdapterArgs & {
 
 export function settings(options: CorvusPayAdapterArgs): Settings {
   const { storeId, secretKey, certificateBase64, certificatePassword, testMode = false } = options
-  if (!storeId?.trim() || !secretKey?.trim() || typeof testMode !== 'boolean')
+  if (typeof testMode !== 'boolean' || (!testMode && (!storeId?.trim() || !secretKey?.trim())))
     throw new PaymentError('CorvusPay credentials and a boolean payment mode are required')
   if ('requireComplete' in options && options.requireComplete)
     throw new PaymentError('Separate authorization and capture are unsupported')
@@ -52,7 +52,13 @@ export function routeBase(config: Settings, req: PayloadRequest) {
   return url.origin + req.payload.config.routes.api + '/payments/corvuspay'
 }
 
+export function requireCredentials(config: Settings) {
+  if (!config.storeId?.trim() || !config.secretKey?.trim())
+    throw new PaymentError('CorvusPay credentials required: configure storeId and secretKey')
+}
+
 export function requireVerification(config: Settings) {
+  requireCredentials(config)
   if (
     !config.dispatcher &&
     !(config.testMode && (config.mock || config.skipSandboxStatus === true))

@@ -289,10 +289,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     assert.deepEqual(await (await notify()).json(), { status: 'OK' })
     assert.equal((await notify()).status, 200)
     assert.ok((await payload.findByID({ collection: 'carts', id: cart.id })).purchasedAt)
-    assert.equal(
-      await (await call('return?' + new URLSearchParams(proof))).text(),
-      'Payment confirmed.',
-    )
+    assert.deepEqual(await (await call('return?' + new URLSearchParams(proof))).json(), { status: 'paid' })
     await verify()
   })
   await t.test(

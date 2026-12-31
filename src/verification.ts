@@ -1,5 +1,5 @@
 import { PaymentError } from 'payload-payment-shared'
-import { requireVerification, type Settings } from './settings'
+import { requireCredentials, requireVerification, type Settings } from './settings'
 import { verifySignature } from './utils/signature'
 import { getPaymentStatus, formatAmount } from './utils/api'
 
@@ -17,6 +17,7 @@ export function authenticate(
   body: Record<string, unknown>,
   kind: 'return' | 'webhook',
 ): Proof {
+  requireCredentials(config)
   const { order_number, approval_code, language, signature } = body
   const invalid = new PaymentError('Invalid CorvusPay signature', {
     code: 'SIGNATURE_INVALID',
