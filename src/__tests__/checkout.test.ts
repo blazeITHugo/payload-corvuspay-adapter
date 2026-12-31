@@ -310,3 +310,68 @@ it.each(['unknown', 'pre_authorized', 'declined', 'refunded', 'partially_complet
     ).rejects.toMatchObject({ code: 'PAYMENT_NOT_APPROVED' })
   },
 )
+
+it.each([
+  ['order-number', 'other'],
+  ['currency-code', '978'],
+  ['transaction-amount', '99'],
+  ['response-code', '51'],
+])('rejects a conflicting status %s', async (key, value) => {
+  const config = { ...settings(credentials), dispatcher: {} as Agent }
+  const fields: Record<string, string> = {
+    'order-number': 'ref',
+    'currency-code': '941',
+    'transaction-amount': '100',
+    status: 'completed',
+    'response-code': '00',
+    [key]: value,
+  }
+  const xml = Object.entries(fields)
+    .map(([field, text]) => `<${field}>${text}</${field}>`)
+    .join('')
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response('<trans-status>' + xml + '</trans-status>'),
+  )
+  await expect(
+    verifyCharge(config, { kind: 'reconcile', orderNumber: 'ref' }, 100),
+  ).rejects.toThrow()
+})
+
+it('rejects cross-store and cross-mode callbacks', async () => {
+  const { start, confirm, tx, finalizeOrder } = fixture()
+  await start()
+  for (const change of [{ storeId: 'other' }, { test: false }, { mock: true }]) {
+    const previous = tx.corvuspay
+    tx.corvuspay = { ...previous, ...change }
+    await expect(confirm()).rejects.toMatchObject({ code: 'PAYMENT_UNAVAILABLE' })
+    tx.corvuspay = previous
+  }
+  expect(finalizeOrder).not.toHaveBeenCalled()
+})
+
+it('authenticates all webhook fields before lookup and checks the signed price', async () => {
+  const { start, req, adapter, payload, tx } = fixture()
+  await start()
+  const handler = adapter.endpoints!.find((e) => e.path === '/webhook')!.handler
+  const fields = {
+    order_number: tx.corvuspay.orderNumber,
+    transaction_id: 'fixture',
+    amount: '0.01',
+    currency: 'RSD',
+    response_code: '00',
+    status: 'approved',
+  }
+  const signature = calculateSignature(fields, credentials.secretKey)
+  const webhook = (changes: Record<string, string>) =>
+    handler(
+      Object.assign(req, {
+        method: 'POST',
+        headers: new Headers(),
+        json: async () => ({ ...fields, signature, ...changes }),
+      }),
+    )
+  expect((await webhook({ amount: '5.10' })).status).toBe(403)
+  expect(payload.find).not.toHaveBeenCalled()
+  expect((await webhook({})).status).toBe(503)
+  expect(payload.update).not.toHaveBeenCalled()
+})

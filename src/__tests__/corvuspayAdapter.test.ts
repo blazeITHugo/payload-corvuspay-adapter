@@ -214,15 +214,12 @@ const ILLEGAL_OPERATION_XML = `<?xml version="1.0" encoding="UTF-8"?>
 </errors>`
 
 describe('getPaymentStatus', () => {
-  let fetchSpy: ReturnType<typeof vi.spyOn>
-
   afterEach(() => {
-    fetchSpy?.mockRestore()
     vi.restoreAllMocks()
   })
 
   it('parses a valid <trans-status> XML response into the expected shape', async () => {
-    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(SUCCESS_XML, {
         status: 200,
         headers: { 'Content-Type': 'application/xml' },
@@ -243,7 +240,7 @@ describe('getPaymentStatus', () => {
   })
 
   it('POSTs form-urlencoded body with SHA-1 hash + numeric currency_code', async () => {
-    fetchSpy = vi
+    const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(SUCCESS_XML, { status: 200 }))
 
@@ -263,11 +260,9 @@ describe('getPaymentStatus', () => {
   })
 
   it('throws PaymentError on HTTP error', async () => {
-    fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        new Response('Server Error', { status: 500, statusText: 'Internal Server Error' }),
-      )
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('Server Error', { status: 500, statusText: 'Internal Server Error' }),
+    )
 
     await expect(
       getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
@@ -275,9 +270,9 @@ describe('getPaymentStatus', () => {
   })
 
   it('throws PaymentError on <errors> envelope (§6.4.2 Illegal operation)', async () => {
-    fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(ILLEGAL_OPERATION_XML, { status: 200 }))
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(ILLEGAL_OPERATION_XML, { status: 200 }),
+    )
 
     await expect(
       getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
@@ -285,9 +280,9 @@ describe('getPaymentStatus', () => {
   })
 
   it('throws when XML lacks a <trans-status> root', async () => {
-    fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response('<?xml version="1.0"?><whatever/>', { status: 200 }))
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('<?xml version="1.0"?><whatever/>', { status: 200 }),
+    )
 
     await expect(
       getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
@@ -296,7 +291,7 @@ describe('getPaymentStatus', () => {
 
   it('throws on network timeout (AbortError)', async () => {
     const abort = new DOMException('signal timed out', 'AbortError')
-    fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(abort)
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(abort)
 
     await expect(
       getPaymentStatus('store', 'secret', 'ORD-1', 'RSD', true, mockDispatcher),
@@ -304,7 +299,7 @@ describe('getPaymentStatus', () => {
   })
 
   it('uses test URL in test mode', async () => {
-    fetchSpy = vi
+    const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(SUCCESS_XML, { status: 200 }))
 
@@ -314,7 +309,7 @@ describe('getPaymentStatus', () => {
   })
 
   it('uses production URL when not in test mode', async () => {
-    fetchSpy = vi
+    const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(SUCCESS_XML, { status: 200 }))
 
