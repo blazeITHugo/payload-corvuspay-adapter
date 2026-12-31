@@ -4,6 +4,8 @@ import type { CorvusPayAdapterArgs } from './types'
 import { createCorvusPayDispatcher } from './utils/tls'
 
 export type Settings = CorvusPayAdapterArgs & {
+  storeId: string
+  secretKey: string
   testMode: boolean
   mock: boolean
   dispatcher?: ReturnType<typeof createCorvusPayDispatcher>
@@ -40,7 +42,7 @@ export function settings(options: CorvusPayAdapterArgs): Settings {
     variants: 'variants',
     ...options.slugMap,
   }
-  return { ...options, testMode, mock, dispatcher, slugs }
+  return { ...options, storeId: storeId ?? '', secretKey: secretKey ?? '', testMode, mock, dispatcher, slugs }
 }
 
 export function routeBase(config: Settings, req: PayloadRequest) {

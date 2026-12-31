@@ -24,13 +24,15 @@ export interface CheckoutContext {
   shippingAddress?: unknown
 }
 
-export interface CorvusPayAdapterArgs extends PaymentAdapterArgs {
-  storeId: string
-  secretKey: string
+export type CorvusPayAdapterArgs = AdapterOptions & (
+  | { testMode: true; storeId?: string; secretKey?: string }
+  | { testMode?: boolean; storeId: string; secretKey: string }
+)
+
+interface AdapterOptions extends PaymentAdapterArgs {
   /** Required for live payments and reconciliation. */
   certificateBase64?: string
   certificatePassword?: string
-  testMode?: boolean
   /** Only accepted together with testMode: true. */
   skipSandboxStatus?: boolean
   mode?: PaymentMode

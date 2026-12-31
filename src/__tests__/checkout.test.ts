@@ -507,6 +507,7 @@ it('expires checkout forms, derives the token key and prefills a signed cart and
 })
 
 it('allows sandbox config generation without secrets but refuses checkout at first use', async () => {
+  expect(() => corvuspayAdapter({ testMode: true, mode: 'mock' })).not.toThrow()
   const { start } = fixture({ storeId: '', secretKey: '', mode: 'mock' })
   await expect(start()).rejects.toThrow(/credentials/)
   expect(() => corvuspayAdapter({ storeId: '', secretKey: '' })).toThrow(/credentials/)
