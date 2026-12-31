@@ -24,7 +24,7 @@ export type {
 
 // Refund
 export { refundPayment, partialRefundPayment } from './refund'
-export type { RefundResult, RefundConfig } from './refund'
+export type { RefundResult, RefundConfig, RefundAmount } from './refund'
 
 export {
   PaymentError,

@@ -1,6 +1,6 @@
 import type { Agent } from 'undici'
 import { PaymentError, type RefundResult } from 'payload-payment-shared'
-import { getApiUrl, formatAmount, formatCorvusTimestamp } from './utils/api'
+import { getApiUrl } from './utils/api'
 import { calculateSha1Hash } from './utils/hash'
 import { createCorvusPayDispatcher } from './utils/tls'
 import { envelope, readString } from './utils/xml'
@@ -21,11 +21,17 @@ export interface RefundConfig {
 
 export const REFUND_REQUEST_TIMEOUT_MS = 30_000
 
+export interface RefundAmount {
+  amountMinor: number
+  /** Read from the original transaction on the server. */
+  transactionAmountMinor: number
+}
+
 async function send(
   config: RefundConfig,
   endpoint: 'refund' | 'partial_refund',
   orderNumber: string,
-  amount: number,
+  input: RefundAmount,
 ): Promise<RefundResult> {
   const notSent = (code: string) =>
     new PaymentError('Invalid CorvusPay refund configuration or input', {
@@ -33,16 +39,17 @@ async function send(
       details: { outcome: 'not_sent', endpoint, orderNumber },
     })
   const { storeId, secretKey, currency = 'RSD', testMode } = config
+  const { amountMinor, transactionAmountMinor } = input ?? {}
   if (typeof testMode !== 'boolean' || 'mode' in config) throw notSent('REFUND_MODE_REQUIRED')
   if (currency !== 'RSD') throw notSent('REFUND_CURRENCY_UNSUPPORTED')
   if (
     !storeId?.trim() ||
     !secretKey?.trim() ||
     !orderNumber?.trim() ||
-    !Number.isFinite(amount) ||
-    amount <= 0 ||
-    !Number.isSafeInteger(Math.round(amount * 100)) ||
-    Number(formatAmount(amount)) !== amount
+    !Number.isSafeInteger(amountMinor) ||
+    !Number.isSafeInteger(transactionAmountMinor) ||
+    amountMinor <= 0 ||
+    (endpoint === 'refund' ? amountMinor !== transactionAmountMinor : amountMinor >= transactionAmountMinor)
   )
     throw notSent('REFUND_INVALID_INPUT')
 
@@ -57,19 +64,17 @@ async function send(
     }
   }
 
-  const timestamp = formatCorvusTimestamp()
-  const version = '1.6'
-  const hash = calculateSha1Hash(secretKey + orderNumber + storeId + '941' + timestamp + version)
-  const body = new URLSearchParams({
-    store_id: storeId,
-    order_number: orderNumber,
-    currency_code: '941',
-    amount: formatAmount(amount),
-    timestamp,
-    version,
-    hash,
-  })
+  // The PHP SDK hashes the ordered values, without field names or separators.
+  const body = new URLSearchParams({ order_number: orderNumber, store_id: storeId })
+  if (endpoint === 'partial_refund') {
+    body.set('version', '1.6')
+    body.set('new_amount', Math.floor(amountMinor / 100) + '.' + String(amountMinor % 100).padStart(2, '0'))
+    body.set('currency', currency)
+  }
+  body.set('hash', calculateSha1Hash(secretKey + [...body.values()].join('')))
 
+  let httpStatus: number | undefined
+  let xml = ''
   try {
     const response = await fetch(getApiUrl(testMode) + endpoint, {
       method: 'POST',
@@ -79,11 +84,13 @@ async function send(
       dispatcher,
       body,
     } as RequestInit & { dispatcher: Agent })
-    const xml = await response.text()
-    if (!response.ok) throw new Error('HTTP error')
+    httpStatus = response.status
+    xml = await response.text()
+    if (!response.ok && httpStatus !== 400) throw new Error('HTTP error')
     const { name, fields } = envelope(xml)
     const description = readString(fields, 'description')
     if (name === 'errors' && description) return { success: false, error: description }
+    if (!response.ok) throw new Error('HTTP error')
     if (name !== 'trans-status' && name !== 'response') throw new Error('Unexpected root')
     if ('response-code' in fields && 'response_code' in fields) throw new Error('Ambiguous code')
     const code = readString(fields, 'response-code') ?? readString(fields, 'response_code')
@@ -98,19 +105,17 @@ async function send(
     const timeout = error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name)
     throw new PaymentError('Refund outcome unknown. Check the merchant portal before retrying.', {
       code: timeout ? 'REFUND_TIMEOUT' : 'REFUND_UNVERIFIABLE',
-      details: { outcome: 'unknown', orderNumber, endpoint },
+      details: { outcome: 'unknown', orderNumber, endpoint, httpStatus, body: xml.slice(0, 1024) },
     })
   } finally {
     if (!config.dispatcher) await dispatcher.close().catch(() => undefined)
   }
 }
 
-/** Amount in major RSD units for compatibility with 0.4. */
-export function refundPayment(config: RefundConfig, orderNumber: string, amount: number) {
-  return send(config, 'refund', orderNumber, amount)
+export function refundPayment(config: RefundConfig, orderNumber: string, input: RefundAmount) {
+  return send(config, 'refund', orderNumber, input)
 }
 
-/** Amount in major RSD units for compatibility with 0.4. */
-export function partialRefundPayment(config: RefundConfig, orderNumber: string, amount: number) {
-  return send(config, 'partial_refund', orderNumber, amount)
+export function partialRefundPayment(config: RefundConfig, orderNumber: string, input: RefundAmount) {
+  return send(config, 'partial_refund', orderNumber, input)
 }
