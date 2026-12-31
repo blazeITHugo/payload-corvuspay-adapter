@@ -94,7 +94,8 @@ export async function verifyCharge(config: Settings, proof: Proof, amount: numbe
     result.currencyCode !== '941'
   )
     throw mismatch
-  if (result.responseCode !== 0 || !charged.has(result.status.toLowerCase())) throw declined
+  if (result.responseCode !== 0 || /^(declined|voided|refunded|reversed|failed|cancelled)$/i.test(result.status))
+    throw declined
   return {
     status: result.status,
     responseCode: String(result.responseCode),

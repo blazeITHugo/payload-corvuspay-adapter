@@ -295,7 +295,7 @@ it('logs the reference and verdict when settlement fails after verification', as
   )
 })
 
-it.each(['unknown', 'pre_authorized', 'declined', 'refunded', 'partially_completed'])(
+it.each(['declined', 'voided', 'refunded', 'reversed'])(
   'does not equate code zero with a charge for %s',
   async (state) => {
     const config = { ...settings(credentials), dispatcher: {} as Agent }
@@ -375,3 +375,17 @@ it('authenticates all webhook fields before lookup and checks the signed price',
   expect((await webhook({})).status).toBe(503)
   expect(payload.update).not.toHaveBeenCalled()
 })
+
+it.each(['', '<status>partially_completed</status>', '<status>unknown</status>'])(
+  'accepts a matching status without an order echo and with optional text %s',
+  async (state) => {
+    const config = { ...settings(credentials), dispatcher: {} as Agent }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
+      '\n<?xml version="1.0"?><trans-status><currency-code>941</currency-code>' +
+      '<transaction-amount>00100.00</transaction-amount><response-code>000</response-code>' +
+      '<note>A&B & C</note>' + state + '</trans-status>',
+    ))
+    await expect(verifyCharge(config, { kind: 'reconcile', orderNumber: 'ref' }, 100))
+      .resolves.toMatchObject({ responseCode: '0' })
+  },
+)

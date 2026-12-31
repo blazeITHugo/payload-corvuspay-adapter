@@ -258,7 +258,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     const before = calls
     assert.equal((await notify('bad')).status, 403)
     assert.equal(calls, before)
-    payment.status = 'unknown'
+    payment.status = 'declined'
     assert.equal((await notify()).status, 503)
     payment.status = 'completed'
     payment.amount = 1

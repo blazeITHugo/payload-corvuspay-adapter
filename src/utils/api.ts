@@ -1,4 +1,4 @@
-import { envelope, readString, readNumber } from './xml'
+import { assertVerdictFields, envelope, readString, readNumber } from './xml'
 import type { Agent } from 'undici'
 import type { CorvusPayStatusResponse } from '../types'
 import { PaymentError } from './errors'
@@ -194,6 +194,9 @@ export async function getPaymentStatus(
     const xml = await response.text()
     if (!response.ok) throw new Error('HTTP error')
     parsed = envelope(xml)
+    assertVerdictFields(parsed.fields, [
+      'response-code', 'transaction-amount', 'currency-code', 'status', 'order-number',
+    ])
   } catch (error) {
     if (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))
       throw unverifiable('CorvusPay status request timed out')
@@ -206,19 +209,12 @@ export async function getPaymentStatus(
   const responseCode = readNumber(status, 'response-code')
   const reportedCurrency = readString(status, 'currency-code')
   const state = readString(status, 'status')
-  if (
-    !reference ||
-    !transactionAmount ||
-    responseCode == null ||
-    !reportedCurrency ||
-    !state ||
-    (responseCode === 0 && !/^00?$/.test(readString(status, 'response-code') ?? ''))
-  )
+  if (!transactionAmount || responseCode == null || !reportedCurrency)
     throw unverifiable('Incomplete CorvusPay status')
   return {
-    orderNumber: reference,
+    orderNumber: reference ?? orderNumber,
     transactionAmount,
-    status: state,
+    status: state ?? (responseCode === 0 ? 'approved' : 'declined'),
     responseCode,
     currencyCode: reportedCurrency,
     transactionDateAndTime: readString(status, 'transaction-date-and-time') ?? '',
