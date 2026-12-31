@@ -1,7 +1,7 @@
 import type { Agent } from 'undici'
 import { PaymentError, type RefundResult } from 'payload-payment-shared'
 import { getApiUrl, formatAmount, formatCorvusTimestamp } from './utils/api'
-import { calculateSha1Hash } from './utils/signature'
+import { calculateSha1Hash } from './utils/hash'
 import { createCorvusPayDispatcher } from './utils/tls'
 import { envelope, readString } from './utils/xml'
 
@@ -27,19 +27,29 @@ async function send(
   orderNumber: string,
   amount: number,
 ): Promise<RefundResult> {
-  const notSent = (code: string) => new PaymentError('Invalid CorvusPay refund configuration or input', {
-    code, details: { outcome: 'not_sent', endpoint, orderNumber },
-  })
+  const notSent = (code: string) =>
+    new PaymentError('Invalid CorvusPay refund configuration or input', {
+      code,
+      details: { outcome: 'not_sent', endpoint, orderNumber },
+    })
   const { storeId, secretKey, currency = 'RSD', testMode } = config
   if (typeof testMode !== 'boolean' || 'mode' in config) throw notSent('REFUND_MODE_REQUIRED')
   if (currency !== 'RSD') throw notSent('REFUND_CURRENCY_UNSUPPORTED')
-  if (!storeId?.trim() || !secretKey?.trim() || !orderNumber?.trim() || !Number.isFinite(amount) ||
-      amount <= 0 || !Number.isSafeInteger(Math.round(amount * 100)) || Number(formatAmount(amount)) !== amount)
+  if (
+    !storeId?.trim() ||
+    !secretKey?.trim() ||
+    !orderNumber?.trim() ||
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    !Number.isSafeInteger(Math.round(amount * 100)) ||
+    Number(formatAmount(amount)) !== amount
+  )
     throw notSent('REFUND_INVALID_INPUT')
 
   let dispatcher = config.dispatcher
   if (!dispatcher) {
-    if (!config.certificateBase64 || !config.certificatePassword) throw notSent('REFUND_MTLS_MISSING')
+    if (!config.certificateBase64 || !config.certificatePassword)
+      throw notSent('REFUND_MTLS_MISSING')
     try {
       dispatcher = createCorvusPayDispatcher(config.certificateBase64, config.certificatePassword)
     } catch {
@@ -51,8 +61,13 @@ async function send(
   const version = '1.6'
   const hash = calculateSha1Hash(secretKey + orderNumber + storeId + '941' + timestamp + version)
   const body = new URLSearchParams({
-    store_id: storeId, order_number: orderNumber, currency_code: '941',
-    amount: formatAmount(amount), timestamp, version, hash,
+    store_id: storeId,
+    order_number: orderNumber,
+    currency_code: '941',
+    amount: formatAmount(amount),
+    timestamp,
+    version,
+    hash,
   })
 
   try {
@@ -61,7 +76,8 @@ async function send(
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       redirect: 'error',
       signal: AbortSignal.timeout(REFUND_REQUEST_TIMEOUT_MS),
-      dispatcher, body,
+      dispatcher,
+      body,
     } as RequestInit & { dispatcher: Agent })
     const xml = await response.text()
     if (!response.ok) throw new Error('HTTP error')

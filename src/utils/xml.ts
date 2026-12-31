@@ -13,7 +13,7 @@ export type Fields = Record<string, unknown>
 export function envelope(xml: string) {
   if (/<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml) !== true) throw new Error('Invalid XML')
   const parsed = parser.parse(xml) as Fields
-  const keys = Object.keys(parsed).filter(key => key !== '?xml')
+  const keys = Object.keys(parsed).filter((key) => key !== '?xml')
   const name = keys[0]
   const fields = parsed[name]
   if (keys.length !== 1 || !fields || typeof fields !== 'object' || Array.isArray(fields))

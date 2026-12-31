@@ -2,7 +2,7 @@ import { envelope, readString, readNumber } from './xml'
 import type { Agent } from 'undici'
 import type { CorvusPayStatusResponse } from '../types'
 import { PaymentError } from './errors'
-import { calculateSha1Hash } from './signature'
+import { calculateSha1Hash } from './hash'
 
 /**
  * CorvusPay checkout URL (production)
@@ -206,7 +206,14 @@ export async function getPaymentStatus(
   const responseCode = readNumber(status, 'response-code')
   const reportedCurrency = readString(status, 'currency-code')
   const state = readString(status, 'status')
-  if (!reference || !transactionAmount || responseCode == null || !reportedCurrency || !state)
+  if (
+    !reference ||
+    !transactionAmount ||
+    responseCode == null ||
+    !reportedCurrency ||
+    !state ||
+    (responseCode === 0 && !/^00?$/.test(readString(status, 'response-code') ?? ''))
+  )
     throw unverifiable('Incomplete CorvusPay status')
   return {
     orderNumber: reference,
