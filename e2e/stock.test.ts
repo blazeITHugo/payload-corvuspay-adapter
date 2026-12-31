@@ -362,6 +362,44 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     assert.equal(tx.status, 'succeeded')
   })
 
+  await t.test('browser form POST uses 303 and only a paid return carries an opaque fragment', async () => {
+    const { start, verify } = await fixture()
+    const { proof, orderNumber } = await start()
+    const navigate = (path: string, fields: Record<string, string>) => handleEndpoints({
+      config,
+      request: new Request('https://store.example/api/payments/corvuspay/' + path, {
+        method: 'POST',
+        headers: { Accept: 'text/html', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(fields),
+      }),
+    })
+    for (const [path, fields, expected] of [
+      ['cancel', { target: 'https://other.example.com' }, 'cancel'],
+      ['return', { ...proof, signature: 'invalid' }, 'pending'],
+      ['return', proof, 'success#order_number=' + orderNumber],
+    ] as const) {
+      const response = await navigate(path, fields)
+      assert.equal(response.status, 303)
+      assert.equal(response.headers.get('Location'), 'https://store.example/?payment=' + expected)
+      assert.equal(response.headers.get('Referrer-Policy'), 'no-referrer')
+    }
+    await verify()
+  })
+
+  await t.test('mixed JSON signs only strings and still needs matching amount and mTLS', async () => {
+    const { start, verify } = await fixture()
+    const { orderNumber } = await start()
+    const fields = { order_number: orderNumber, status: 'approved', currency: 'RSD', response_code: '000' }
+    const webhook = (amount: number) => call('webhook', {
+      ...fields, amount, approval_code: null, test: true, signature: sign(fields),
+    })
+    const before = calls
+    assert.equal((await webhook(1)).status, 503)
+    assert.equal((await webhook(29.98)).status, 200)
+    assert.equal(calls, before + 1)
+    await verify()
+  })
+
   await t.test('signed webhook alone settles paid lines across cart edits', async () => {
     const { start, verify, product, cart } = await fixture()
     const { notify, proof, payment } = await start()
