@@ -667,3 +667,27 @@ it('sends expired and unavailable browser redirects to the configured pending pa
     expect(await response.text()).toBe('')
   }
 })
+
+it('does not treat an explicitly empty status as an absent status', async () => {
+  const config = { ...settings(credentials), dispatcher: {} as Agent }
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(
+      '<trans-status><currency-code>941</currency-code><transaction-amount>100</transaction-amount>' +
+        '<response-code>0</response-code><status/></trans-status>',
+    ),
+  )
+  await expect(
+    verifyCharge(config, { kind: 'reconcile', orderNumber: 'ref' }, 100),
+  ).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
+})
+
+it('logs an unavailable reconciliation at warn level', async () => {
+  const { req, adapter, start, tx, payload } = fixture()
+  await start()
+  await expect(adapter.reconcile(req, tx.corvuspay.orderNumber)).rejects.toThrow()
+  expect(payload.logger.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ path: 'reconcile', code: 'STATUS_UNVERIFIABLE' }),
+    expect.any(String),
+  )
+  expect(payload.logger.error).not.toHaveBeenCalled()
+})

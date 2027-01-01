@@ -317,11 +317,11 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     a.payment.amount = 1
     assert.deepEqual((await sweep()).results, [{ orderNumber: a.orderNumber, status: 'unavailable' }])
     assert.deepEqual((await sweep()).results, [{ orderNumber: b.orderNumber, status: 'paid' }])
-    const age = async (hours: number) => payload.update({
-      collection: 'transactions', id: a.id,
-      data: { createdAt: new Date(Date.now() - hours * 3_600_000).toISOString() },
+    await payload.update({
+      collection: 'transactions',
+      id: a.id,
+      data: { createdAt: new Date(Date.now() - 2 * 3_600_000).toISOString() },
     })
-    await age(2)
     assert.equal((await sweep()).results[0].status, 'unavailable')
     const before = calls
     assert.equal((await sweep(1)).results[0].status, 'expired')
@@ -333,8 +333,12 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
 
     const c = await (await fixture()).start()
     await payload.update({
-      collection: 'transactions', id: c.id,
-      data: { createdAt: new Date(Date.now() - 25 * 3_600_000).toISOString() },
+      collection: 'transactions',
+      id: c.id,
+      data: {
+        createdAt: new Date(Date.now() - 25 * 3_600_000).toISOString(),
+        corvuspay: { status: 'pending', responseCode: '0' },
+      },
     })
     const previous = calls
     assert.deepEqual((await sweep()).results, [{ orderNumber: c.orderNumber, status: 'expired' }])

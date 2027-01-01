@@ -1,5 +1,6 @@
 import { createLocalReq, type PayloadRequest } from 'payload'
 import { PaymentError, withPaymentLock } from 'payload-payment-shared'
+import { savedCharge } from './verification'
 import { lookup, settle } from './settlement'
 import { requireVerification, type Settings } from './settings'
 
@@ -23,9 +24,10 @@ export async function reconcilePending(
     !Number.isSafeInteger(limit) ||
     limit < 1 ||
     limit > 100 ||
+    !Number.isFinite(olderThanMinutes) ||
     !Number.isFinite(cutoff.getTime()) ||
     olderThanMinutes < 0 ||
-    !Number.isFinite(new Date(Date.now() - maxAgeHours * 3_600_000).getTime()) ||
+    !Number.isFinite(maxAgeHours) ||
     // Leave at least 30 minutes after local checkout expiry for a retry.
     maxAgeHours < 1 ||
     olderThanMinutes >= maxAgeHours * 60
@@ -67,7 +69,7 @@ export async function reconcilePending(
         if (tx.status !== 'pending' || tx.order) return tx.status === 'expired'
         // A paid verdict saved after rollback still needs its order.
         const expire =
-          tx.corvuspay.responseCode !== '0' &&
+          !savedCharge(tx.corvuspay) &&
           Date.parse(tx.createdAt) <= Date.now() - maxAgeHours * 3_600_000
         await payload.update({
           collection,

@@ -184,7 +184,7 @@ export interface CorvusPayStatusResponse {
   /** e.g. 'completed', 'authorized', 'partially_completed', 'declined', 'voided'. */
   status: string
   responseMessage: string
-  /** 0 = approved, any other value = declined (§5 Response codes). */
+  /** Zero also requires an absent status or an approved, authorized or completed status. */
   responseCode: number
   /** Numeric ISO 4217 (e.g. '978' for EUR, '941' for RSD). */
   currencyCode: string

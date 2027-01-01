@@ -17,7 +17,7 @@ import {
 } from 'payload-payment-shared'
 import { shippingAddress } from './address'
 import { requireVerification, type Settings } from './settings'
-import { checkWebhook, validReference, verifyCharge, type Proof } from './verification'
+import { checkWebhook, savedCharge, validReference, verifyCharge, type Proof } from './verification'
 
 type Confirm = Parameters<PaymentAdapter['confirmOrder']>[0]
 type Transaction = Record<string, unknown> & {
@@ -34,6 +34,7 @@ type Transaction = Record<string, unknown> & {
     storeId: string
     test: boolean
     mock: boolean
+    status?: string
     responseCode?: string
     closedStatus?: string
     duplicateOrder?: number
@@ -276,7 +277,7 @@ export async function settle(
         if (outcome === 'replay' && !duplicate) throw unavailable()
         if (outcome === 'pending') {
           // A stale decline must not erase a verified charge saved after rollback.
-          if (tx.status === 'pending' && tx.corvuspay.responseCode !== '0')
+          if (tx.status === 'pending' && !savedCharge(tx.corvuspay))
             await update({ corvuspay })
           return { status: outcome, transactionID: tx.id }
         }

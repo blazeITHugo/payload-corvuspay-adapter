@@ -54,6 +54,12 @@ export function authenticate(
 
 const charged = new Set(['approved', 'authorized', 'completed'])
 
+// Only a previously verified success can keep a pending order recoverable
+// past the normal sweep window after order creation rolled back.
+export function savedCharge(fields: { status?: string; responseCode?: string }) {
+  return fields.responseCode === '0' && charged.has(fields.status?.toLowerCase() ?? '')
+}
+
 export function checkWebhook(proof: Proof, amount: number) {
   if (proof.kind !== 'webhook') return
   const { fields } = proof
