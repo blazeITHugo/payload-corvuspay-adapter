@@ -86,7 +86,7 @@ If a host hook rejects the shipping address during stock `/confirm-order`, the r
 - The total must be positive. Optional `corvuspay.totalCents`, `corvuspay.expectedCurrency`, top-level `expectedCurrency` and legacy `pricing.grandTotal` (major units) only assert what the checkout displayed.
 - `lang` defaults to `sr`. `serverUrl` overrides Payload's `serverURL`, with `NEXT_PUBLIC_SERVER_URL` as a final fallback. HTTP is allowed in sandbox. `successUrl` and `cancelUrl` override the gateway callback URLs, independently of `storefrontUrls`. A custom success page must forward the signed fields to the return endpoint.
 - `slugMap` accepts the plugin's collection map. Match your actual carts, customers, orders, products, variants and transactions slugs in both configurations, including collection overrides. Keep the default group fields when using `groupOverrides`. The default `label` is CorvusPay.
-- For an isolated sandbox without a certificate, opt into `testMode: true, skipSandboxStatus: true`. The adapter refuses to start with this bypass when `NODE_ENV=production`. Signed returns in this mode lack an independent amount check. For offline simulation use `testMode: true, mode: 'mock'` without a certificate. This generates a signed local return with the configured `locale` query value (default `rs`). Shared's production guard requires `ALLOW_MOCK_PAYMENTS=1`. Mock mode and the sandbox bypass are forbidden in live mode.
+- For an isolated sandbox without a certificate, opt into `testMode: true, skipSandboxStatus: true`. The adapter refuses to start with this bypass whenever `NODE_ENV=production`. `next build` and `next start` set that value, so the bypass works under `next dev` and in tests but not on a deployed staging site. Use a sandbox certificate or mock mode there. Signed returns in this mode lack an independent amount check. For offline simulation use `testMode: true, mode: 'mock'` without a certificate. This generates a signed local return with the configured `locale` query value (default `rs`). Shared's production guard requires `ALLOW_MOCK_PAYMENTS=1`. Mock mode and the sandbox bypass are forbidden in live mode.
 - `payment.close()` closes the reusable status dispatcher on shutdown. Status requests time out after 30 seconds.
 
 ## Routes and settlement
@@ -95,15 +95,17 @@ Paths are relative to `/api/payments/corvuspay` with the default API prefix.
 
 | Method and path | Contract |
 | --- | --- |
-| POST `/initiate` | Stock plugin route. Returns `redirect`, `orderNumber`, `transactionID` and `message`. |
-| POST `/start` | Available only with renamed carts. Use instead of stock initiation, which reads the literal carts collection before calling the adapter. Same JSON checkout body. Use `validateCart` for custom product validation. |
+| POST `/initiate` | Stock plugin route. Returns `redirect`, `orderNumber`, `transactionID` and `message`. The plugin answers every adapter error with HTTP 500 and a generic message. The error code and field are in the server log. |
+| POST `/start` | Available only with renamed carts. Use instead of stock initiation, which reads the literal carts collection before calling the adapter. Same JSON checkout body. Use `validateCart` for custom product validation. A line break in a form value returns HTTP 400 with `code` and `field`. |
 | GET `/redirect` | Follow the signed URL unchanged. Forms expire locally after 30 minutes. Expired and unavailable navigations receive a 303 to the pending page. API clients receive 410 for expiry and 409 for a closed checkout. A late verified payment can still settle. |
-| GET or POST `/return` | Signed `order_number`, `approval_code`, optional `language`, and `signature`. POST accepts JSON or URL-encoded fields. API callers receive a JSON status. |
+| GET or POST `/return` | Signed `order_number`, `approval_code`, optional `language`, and `signature`. POST accepts JSON or URL-encoded fields. Other parameters are ignored. API callers receive a JSON status. |
 | GET or POST `/cancel` | Informational only. Leaves payment state unchanged. API callers receive `{ status: 'cancelled' }`. |
 | POST `/webhook` | JSON or URL-encoded fields. Require a signed reference, matching major-unit `amount` and `currency`. New live notifications trigger a status check, including declines and voids. Accepted notifications receive 200 and `{ "status": "OK" }`. |
-| POST `/confirm-order` | Stock plugin route. Send the signed return fields plus the same cart and buyer credentials. Requires a readable cart. Calls `finalizeOrder` once and returns the canonical order and transaction IDs, status and message. |
+| POST `/confirm-order` | Stock plugin route. Send the signed return fields plus the same cart and buyer credentials. With the React provider pass them as `confirmOrder('corvuspay', { additionalData })`. The `currency` it adds is ignored. Requires a readable cart. Calls `finalizeOrder` once and returns the canonical order and transaction IDs, status and message. |
 
-The gateway HMAC covers string fields in alphabetical order, excluding `signature`. Returns allow `approval_code`, optional `language` and `order_number`. Webhooks allow `amount`, `approval_code`, `currency`, `order_number`, `response_code`, `status`, `timestamp` and `transaction_id`. Unexpected signed fields are rejected. Numeric JSON amounts are checked against the snapshot separately. The gateway format has no field separators, so checkout rejects embedded gateway field names and line breaks in prefill and cart text. This can reject ordinary text containing a literal field name.
+The gateway HMAC covers string fields in alphabetical order, excluding `signature`. Returns allow `approval_code`, optional `language` and `order_number`. Webhooks allow `amount`, `approval_code`, `currency`, `order_number`, `response_code`, `status`, `timestamp` and `transaction_id`. On a return the signature is checked over those three fields only. Storefront parameters and the stock provider's `cartID`, `currency` and `secret` are ignored. A notification with any other string field is rejected. Numeric JSON amounts are checked against the snapshot separately.
+
+Checkout text is not filtered for gateway field names. The allowed notification fields and the status check over mutual TLS keep a signed checkout form from passing as a notification. Only a line break or NUL is refused, in the values copied into the signed form: the email and the `firstName`, `lastName`, `addressLine1`, `city`, `postalCode` and `phone` of the shipping and billing address. A browser would submit other bytes than the signed ones. The error is a `PaymentError` with code `INVALID_CHECKOUT_FIELD`, status 400 and `details.field`, for example `shippingAddress.addressLine1`. Line breaks in product titles become spaces in the cart description.
 
 Navigations (`Sec-Fetch-Mode: navigate` or `Accept: text/html`) receive a 303 to the configured storefront. Defaults are `/?payment=success`, `/?payment=cancel` and `/?payment=pending` on the configured server. Only a paid return includes the opaque reference in the URL fragment `#order_number=…`. Read it before loading analytics and clear it with `history.replaceState`. Fragments stay out of HTTP requests and referrers but are visible to scripts on the page. A reference alone never authorizes access to an order. The pending page handles unavailable, failed, duplicate, refunded and review outcomes. Advise the buyer to contact the store before trying another payment.
 
@@ -130,11 +132,41 @@ const { results } = await payment.reconcilePending(req, {
 })
 ```
 
-These are the defaults. Each run handles at most 100 rows for the configured store and mode. The indexed `corvuspay.reconcileAt` starts at checkout and advances before each attempt, including unavailable checks. The oldest timestamp goes first, with ID as the tie-breaker. Remove any pre-release `afterId` and `nextAfterId` cursor handling. Overlapping runs can repeat status requests. Size the job for sequential 30-second timeouts.
+These are the defaults. Each run handles at most 100 rows for the configured store and mode. The indexed `corvuspay.reconcileAt` is the earliest time of the next check. It starts at checkout and advances before each attempt, including unavailable checks. Rows that are due go oldest first, with ID as the tie-breaker. The sweep writes its own bookkeeping fields without collection hooks. Remove any pre-release `afterId` and `nextAfterId` cursor handling. Overlapping runs can repeat status requests. Size the job for sequential 30-second timeouts.
 
-Set `maxAgeHours` to at least one hour, allowing a minimum 30-minute margin after local form expiry. Keep `olderThanMinutes` below this cutoff. At the cutoff the sweep marks pending rows without a verified charge `expired` without another gateway request. A paid verdict saved after a failed order write stays eligible for recovery. A charge first verified after expiry requires manual review. For one reference use `await payment.reconcile(req, orderNumber)`.
+Set `maxAgeHours` to at least one hour, allowing a minimum 30-minute margin after local form expiry. Keep `olderThanMinutes` below this cutoff. The sweep never closes a payment by age alone. A row past the cutoff gets a final status request:
 
-Monitor aging pending rows, unavailable results and settlement failures. Unavailable checks log at warning level. The settlement log includes the reference, verdict and bounded error name and message. The adapter attempts to preserve a verified charge after rollback, including on stock REST confirmation. Investigate unknown or closed states with the merchant before changing payment records.
+- A payment creates the order, also when the job or the gateway was down for days.
+- A readable answer that is not a payment marks the row `expired`. A charge first verified after that requires refund review.
+- No usable answer (gateway unreachable, unreadable reply, mismatch) leaves the row `pending` and logs a warning. The next check waits 30 minutes, then twice as long each time, up to one day. `corvuspay.reconcileFailures` counts these checks.
+
+A row the adapter cannot read, for example after a manual edit of its amount or cart, backs off on the same schedule at any age.
+
+#### Manual review
+
+After 12 such checks, about a week, the sweep stops polling the row, logs an error and sets `corvuspay.manualReview`. The result status is `manual-review`. The row stays `pending`, so a late callback or `await payment.reconcile(req, orderNumber)` can still create its order.
+
+| `manualReview` | Meaning |
+| --- | --- |
+| `status-unavailable` | Past `maxAgeHours` and the gateway never gave a usable answer. Look the reference up in the merchant portal. |
+| `paid-without-order` | A verified payment is saved on the row but no order could be created, or the gateway no longer reports the payment (set at the first such answer past `maxAgeHours`). Refund it or fix the cause. |
+| `unreadable` | The stored row fails the adapter's own checks. Compare it with the snapshot and the portal. |
+
+Monitor this field. After fixing the cause call `payment.reconcile(req, orderNumber)`. A fresh gateway answer clears the mark. To close the row instead, set its status by hand. To return it to the sweep, clear `manualReview` and set `reconcileFailures` to zero.
+
+Monitor aging pending rows, `manual-review` and unavailable results and settlement failures. Unavailable checks log at warning level. The settlement log includes the reference, verdict and bounded error name and message. The adapter attempts to preserve a verified charge after rollback, including on stock REST confirmation. Investigate unknown or closed states with the merchant before changing payment records.
+
+### Deployment — database pool
+
+A settlement holds one pooled connection for its transaction and waits for the cart lock on it. Callbacks, browser returns, initiation and the sweep use no second connection while they hold the lock. For that reason the adapter writes the cart's `purchasedAt` itself, on the same connection and without cart hooks. Host hooks that run during settlement must pass `req` to every Payload call.
+
+The stock `/confirm-order` route still needs a second connection per request. The plugin marks the cart purchased through `payload.update`, and its cart hook reads products outside the transaction. If every connection is held by a confirmation, none can finish. Set the pool size above the number of confirmations that can run at the same moment, with room for other traffic, and set `connectionTimeoutMillis` so that an exhausted pool fails requests instead of waiting for ever. A failed confirmation can be retried and the sweep recovers the order.
+
+```ts
+db: postgresAdapter({
+  pool: { connectionString: process.env.DATABASE_URL, max: 20, connectionTimeoutMillis: 10_000 },
+})
+```
 
 ## Refunds
 
@@ -159,7 +191,7 @@ const result = await refundPayment(
 
 ## Not verified against the live gateway
 
-Tests use simulated replies. Before taking payments, exercise a sandbox sale through card authentication, both browser return methods, a cancellation, a missed callback, status retrieval and a full refund. Confirm PFX acceptance, webhook availability, encoding, retries, UTC timestamps, version 1.6, the signed fields and the meaning of refund approval codes.
+Tests use simulated replies. Before taking payments, exercise a sandbox sale through card authentication, both browser return methods, a cancellation, a missed callback, status retrieval and a full refund. Confirm PFX acceptance, webhook availability, encoding, retries, UTC timestamps, version 1.6, the signed fields and the meaning of refund approval codes. Check what `/status` answers for a reference whose buyer never reached the payment form. Only a `trans-status` reply with a non-zero response code expires an abandoned checkout. Any other answer ends in `manualReview: status-unavailable`.
 
 Remaining differences from the production integration are listed below.
 
@@ -170,7 +202,7 @@ Remaining differences from the production integration are listed below.
 | Cardholder | Shipping fields and raw country | Trimmed shipping fields with billing fallback, uppercase two-letter country or `RS` |
 | Checkout handoff | Encoded form and target in URL, no CSP | Derived-key token, local 30-minute expiry, fixed gateway target and nonce CSP without `form-action`. Neither sends `best_before`. |
 | Browser | Storefront success and cancel pages | API callbacks followed by configured 303 destinations. Only paid navigation includes the reference, in a fragment. |
-| Return | Optional language and lowercase hex, application-specific recovery | Optional language and either hex case. Signature required before lookup. Recovery uses a trusted server job. |
+| Return | Optional language and lowercase hex, application-specific recovery | Optional language and either hex case. Signature over the three return fields required before lookup. Other parameters ignored. Recovery uses a trusted server job. |
 | Status transport | Same fields and SHA-1 ordering | Refuses redirects. Live payments require a certificate. Only explicit test simulation may skip status. Settled replays skip the request. |
 | Status XML | Lenient parser v4 and numeric conversion | Parser v5, single root, no DTD or entity expansion. Permits leading whitespace, raw ampersands and integral decimal formatting. Rejects duplicate, nested and contradictory verdicts, a mismatched echo and non-decimal numeric syntax. |
 | Webhook | JSON, signed string fields, approved status, decimal prefix parsing | Also accepts forms. Checks the complete decimal amount, including JSON numbers, rounded to two places. Checks only allowed signed fields. Verifies live approvals and declines over mTLS. Certificate-free test notifications require a known success status and zero response code to settle. |

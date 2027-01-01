@@ -15,7 +15,10 @@ export const payment = corvuspayAdapter({
 export default buildConfig({
   secret: process.env.PAYLOAD_SECRET!,
   serverURL: process.env.NEXT_PUBLIC_SERVER_URL!,
-  db: postgresAdapter({ pool: { connectionString: process.env.DATABASE_URL! } }),
+  // Fail a request instead of waiting for ever when the pool is exhausted.
+  db: postgresAdapter({
+    pool: { connectionString: process.env.DATABASE_URL!, connectionTimeoutMillis: 10_000 },
+  }),
   collections: [{ slug: 'users', auth: true, fields: [] }],
   plugins: [
     ecommercePlugin({

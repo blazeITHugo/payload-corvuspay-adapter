@@ -1,6 +1,6 @@
 # Local verification and release order
 
-Use Node 24, pnpm 11.18, OpenSSL and an isolated PostgreSQL 17 database. The fixture generates a short-lived self-signed PFX and intercepts fetch in-process. It imports the built package and exercises Payload's REST handlers, including the signed form, browser return, status checks, stock confirmation, duplicate handling, deleted carts, server reconciliation, variants and rollback. Deliberate invalid requests and an injected write failure generate error logs.
+Use Node 24, pnpm 11.18, OpenSSL and an isolated PostgreSQL 17 database. The fixture generates a short-lived self-signed PFX and intercepts fetch in-process. It imports the built package and exercises Payload's REST handlers, including the signed form, browser return, status checks, stock confirmation, duplicate handling, deleted carts, server reconciliation, the final check at the age limit, manual review, variants and rollback. Two tests settle more payments at once than the default pool has connections. The pool has a connection timeout, so a hang fails the run. Deliberate invalid requests and injected write failures generate error logs.
 
 ```sh
 pnpm install --frozen-lockfile
