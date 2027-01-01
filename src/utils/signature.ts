@@ -1,4 +1,32 @@
 import { createHmac, hkdfSync, timingSafeEqual } from 'crypto'
+import { PaymentError } from './errors'
+
+// The SDK sorts field names lexically and joins names and values without delimiters.
+export const callbackFields = {
+  return: ['approval_code', 'language', 'order_number'],
+  webhook: [
+    'amount', 'approval_code', 'currency', 'order_number', 'response_code',
+    'status', 'timestamp', 'transaction_id',
+  ],
+}
+
+const reserved = new Set([
+  ...callbackFields.return, ...callbackFields.webhook, 'signature',
+  'cancel_url', 'cart', 'require_complete', 'store_id', 'success_url', 'version',
+  'cardholder_address', 'cardholder_city', 'cardholder_country', 'cardholder_country_code',
+  'cardholder_email', 'cardholder_name', 'cardholder_phone', 'cardholder_surname',
+  'cardholder_zip_code',
+])
+
+// Escaping would change the data CorvusPay receives. Reject embedded wire
+// keys and characters that HTML form submission would normalize instead.
+export function checkPrefill(value: string) {
+  if (/[\0\r\n]/.test(value) || [...reserved].some((key) => value.includes(key)))
+    throw new PaymentError('Reserved field sequence in CorvusPay checkout data', {
+      code: 'INVALID_CHECKOUT_FIELD',
+      status: 400,
+    })
+}
 
 /**
  * Calculate HMAC-SHA256 signature for CorvusPay
@@ -90,6 +118,8 @@ export function buildCheckoutParams(
   Object.keys(params).forEach((key) => {
     if (params[key] === undefined || params[key] === '') {
       delete params[key]
+    } else if (key.startsWith('cardholder_') || key === 'cart') {
+      checkPrefill(params[key])
     }
   })
 

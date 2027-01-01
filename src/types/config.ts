@@ -34,7 +34,7 @@ interface AdapterOptions extends PaymentAdapterArgs {
   /** Required for live payments and reconciliation. */
   certificateBase64?: string
   certificatePassword?: string
-  /** Only accepted together with testMode: true. */
+  /** Only accepted with testMode: true outside NODE_ENV=production. */
   skipSandboxStatus?: boolean
   mode?: PaymentMode
   lang?: CorvusPayLanguage

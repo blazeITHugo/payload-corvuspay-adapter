@@ -14,7 +14,7 @@ import {
 import { requireVerification, routeBase, type Settings } from './settings'
 import type { CheckoutContext } from './types'
 import { buildCartDescription } from './utils/api'
-import { calculateSignature, checkoutKey } from './utils/signature'
+import { calculateSignature, checkPrefill, checkoutKey } from './utils/signature'
 
 function cents(value: number, max = Number.MAX_SAFE_INTEGER) {
   if (!Number.isSafeInteger(value) || value < 0 || value > max)
@@ -38,6 +38,14 @@ export const initiate =
     if (data.currency !== 'RSD' || (expected != null && expected !== 'RSD'))
       throw new PaymentError('Invalid or stale currency')
     const address = await shippingAddress(req, config.slugs.orders, data.shippingAddress)
+    if (!config.mock) {
+      checkPrefill(customerEmail)
+      for (const source of [address, data.billingAddress]) {
+        if (!source || typeof source !== 'object') continue
+        for (const value of Object.values(source))
+          if (typeof value === 'string') checkPrefill(value.trim())
+      }
+    }
     const customerId = await resolveCustomerId(req, customerEmail, {
       customersSlug: config.slugMap?.customers ?? customersSlug,
     })
@@ -128,6 +136,7 @@ export const initiate =
             return { name: name || 'Item', quantity }
           }),
         )
+        if (!config.mock) checkPrefill(description)
         const tx = await payload.create({
           collection: transactionsSlug,
           req,

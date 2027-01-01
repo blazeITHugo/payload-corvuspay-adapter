@@ -213,6 +213,7 @@ export async function getPaymentStatus(
   const responseCode = readNumber(status, 'response-code')
   const reportedCurrency = readString(status, 'currency-code')
   const state = readString(status, 'status')
+  if ('status' in status && !state) throw unverifiable('Empty CorvusPay status')
   if (!transactionAmount || responseCode == null || !reportedCurrency)
     throw unverifiable('Incomplete CorvusPay status')
   return {

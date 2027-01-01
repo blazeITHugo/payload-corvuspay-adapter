@@ -1,6 +1,6 @@
 import { PaymentError } from 'payload-payment-shared'
 import { requireCredentials, requireVerification, type Settings } from './settings'
-import { verifySignature } from './utils/signature'
+import { callbackFields, verifySignature } from './utils/signature'
 import { getPaymentStatus, formatAmount } from './utils/api'
 
 export type Proof =
@@ -25,24 +25,26 @@ export function authenticate(
     details: { orderNumber: validReference(order_number) ? order_number : undefined },
   })
   if (!validReference(order_number)) throw invalid
+  const allowed = callbackFields[kind]
+  const fields: Record<string, string> = {}
+  for (const [key, value] of Object.entries(body)) {
+    if (key === 'signature') continue
+    if (config.mock && kind === 'return' && key === 'locale' && value === (config.locale ?? 'rs'))
+      continue
+    if (typeof value !== 'string') continue
+    if (!allowed.includes(key)) throw invalid
+    fields[key] = value
+  }
+  if (!verifySignature(fields, signature, config.secretKey)) throw invalid
   if (kind === 'return') {
     if (
       typeof approval_code !== 'string' ||
       !approval_code.trim() ||
-      (language != null && typeof language !== 'string') ||
-      !verifySignature(
-        { approval_code, ...(language ? { language } : {}), order_number },
-        signature,
-        config.secretKey,
-      )
+      (language != null && typeof language !== 'string')
     )
       throw invalid
     return { kind, orderNumber: order_number, approvalCode: approval_code }
   }
-  const fields = Object.fromEntries(
-    Object.entries(body).filter((pair): pair is [string, string] => typeof pair[1] === 'string'),
-  )
-  if (!verifySignature(fields, signature, config.secretKey)) throw invalid
   // JSON numbers are outside the signature. Compare them to the stored price
   // and always verify a live charge independently over mTLS.
   if (typeof body.amount === 'number') fields.amount = String(body.amount)
@@ -69,21 +71,17 @@ export async function verifyCharge(config: Settings, proof: Proof, amount: numbe
   const mismatch = new PaymentError('CorvusPay verification failed', { code: 'PAYMENT_MISMATCH' })
   const declined = new PaymentError('Payment not confirmed', { code: 'PAYMENT_NOT_APPROVED' })
   checkWebhook(proof, amount)
-  if (proof.kind === 'webhook') {
+  if (proof.kind === 'webhook' && !config.dispatcher) {
     const { fields } = proof
     const status = fields.status?.trim().toLowerCase() || 'unknown'
-    const failed = status === 'declined' || status === 'voided'
-    const paid = charged.has(status)
-    if (paid && fields.response_code?.trim() && !/^0+$/.test(fields.response_code.trim()))
-      throw declined
-    if (!paid || !config.dispatcher)
-      return {
-        outcome: failed ? ('failed' as const) : paid ? ('paid' as const) : ('pending' as const),
-        status,
-        transId: fields.transaction_id,
-        responseCode: fields.response_code,
-        approvalCode: fields.approval_code,
-      }
+    const paid = charged.has(status) && /^0+$/.test(fields.response_code?.trim() ?? '')
+    return {
+      outcome: paid ? ('paid' as const) : ('pending' as const),
+      status,
+      transId: fields.transaction_id,
+      responseCode: fields.response_code,
+      approvalCode: fields.approval_code,
+    }
   }
   if (!config.dispatcher) {
     if (proof.kind !== 'return')
@@ -111,14 +109,10 @@ export async function verifyCharge(config: Settings, proof: Proof, amount: numbe
   )
     throw mismatch
   const paid = result.responseCode === 0
-  if (
-    paid
-      ? /^(declined|voided|refunded|reversed|failed|cancelled)$/i.test(result.status)
-      : charged.has(result.status.toLowerCase())
-  )
-    throw declined
+  // The XML reader supplies approved/declined only for an absent status.
+  if (paid !== charged.has(result.status.toLowerCase())) throw declined
   return {
-    outcome: paid ? ('paid' as const) : ('failed' as const),
+    outcome: paid ? ('paid' as const) : ('pending' as const),
     status: result.status,
     responseCode: String(result.responseCode),
     approvalCode: result.approvalCode,

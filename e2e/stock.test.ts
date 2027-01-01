@@ -276,7 +276,8 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       )
       await paid.verify()
       const failed = await payload.findByID({ collection: 'transactions', id: c.id })
-      assert.equal(failed.status, 'failed')
+      assert.equal(failed.status, 'pending')
+      assert.equal(failed.corvuspay.status, 'declined')
       assert.equal(failed.corvuspay.responseCode, '51')
       assert.ok(!failed.order)
       assert.equal(
@@ -303,6 +304,60 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     assert.equal(tx.corvuspay.status, 'completed')
     assert.ok(!tx.order)
   })
+
+  await t.test('a checkout address cannot authorize a decline on another cart', async () => {
+    const victim = await fixture()
+    const { id, orderNumber, browser } = await victim.start()
+    const { buyer } = await fixture()
+    const addressLine1 = 'amount29.98currencyRSDorder_number' + orderNumber + 'statusdeclinedt'
+    const initiated = await call('initiate', { ...buyer, shippingAddress: { addressLine1 } })
+    assert.ok(initiated.status >= 400)
+
+    // Even a previously signed form with those bytes must fail as a webhook.
+    const legacy = { amount: '29.98', cardholder_address: addressLine1, cart: '2x Item' }
+    const fields = {
+      a: 'mount29.98cardholder_address',
+      amount: '29.98',
+      currency: 'RSD',
+      order_number: orderNumber,
+      status: 'declined',
+      t: 'cart2x Item',
+    }
+    assert.equal(sign(legacy), sign(fields))
+    const before = calls
+    assert.equal((await call('webhook', { ...fields, signature: sign(legacy) })).status, 403)
+    assert.equal(calls, before)
+    assert.equal((await payload.findByID({ collection: 'transactions', id })).status, 'pending')
+    assert.equal((await browser()).status, 200)
+    await victim.verify()
+  })
+
+  for (const withReturn of [true, false]) {
+    await t.test('a declined card can be retried on the same reference, return=' + withReturn, async () => {
+      const { start, verify } = await fixture()
+      const { id, orderNumber, payment, browser } = await start()
+      const fields = {
+        order_number: orderNumber, amount: '29.98', currency: 'RSD', status: 'declined',
+      }
+      payment.status = 'declined'
+      const before = calls
+      assert.equal((await call('webhook', { ...fields, signature: sign(fields) })).status, 200)
+      assert.equal(calls, before + 1)
+      const row = await payload.findByID({ collection: 'transactions', id })
+      assert.equal(row.status, 'pending')
+      assert.equal(row.corvuspay.responseCode, '51')
+      payment.status = 'completed'
+      if (withReturn) assert.equal((await browser()).status, 200)
+      else {
+        const run = await adapter.reconcilePending(await createLocalReq({}, payload), {
+          olderThanMinutes: 0,
+        })
+        assert.ok(run.results.some((r) => r.orderNumber === orderNumber && r.status === 'paid'))
+      }
+      assert.equal((await adapter.reconcile(await createLocalReq({}, payload), orderNumber)).status, 'paid')
+      await verify()
+    })
+  }
 
   await t.test(
     'stock confirm releases the empty transaction for status and persists a verdict after rollback',

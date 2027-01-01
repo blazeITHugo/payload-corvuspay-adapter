@@ -273,8 +273,8 @@ export async function settle(
         if (tx.corvuspay.closedStatus) return { status: 'review' as const, transactionID: tx.id }
         const duplicate = tx.corvuspay.duplicateOrder
         if (outcome === 'replay' && !duplicate) throw unavailable()
-        if (outcome === 'failed' || outcome === 'pending') {
-          if (tx.status === 'pending') await update({ status: outcome, corvuspay })
+        if (outcome === 'pending') {
+          if (tx.status === 'pending') await update({ corvuspay })
           return { status: outcome, transactionID: tx.id }
         }
         if (!duplicate && ['failed', 'cancelled', 'expired'].includes(tx.status)) {

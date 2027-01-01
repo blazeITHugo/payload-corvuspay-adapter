@@ -296,7 +296,10 @@ it('logs the reference and verdict when settlement fails after verification', as
   )
 })
 
-it.each(['declined', 'voided', 'refunded', 'reversed'])(
+it.each([
+  'declined', 'voided', 'refunded', 'reversed', 'expired', 'canceled', 'cancelled',
+  'rejected', 'pending', 'preauthorized', 'chargeback', 'partially_completed', 'unknown',
+])(
   'does not equate code zero with a charge for %s',
   async (state) => {
     const config = { ...settings(credentials), dispatcher: {} as Agent }
@@ -377,7 +380,7 @@ it('authenticates all webhook fields before lookup and checks the signed price',
   expect(payload.update).not.toHaveBeenCalled()
 })
 
-it.each(['', '<status>partially_completed</status>', '<status>unknown</status>'])(
+it.each(['', '<status>completed</status>', '<status>APPROVED</status>', '<status>authorized</status>'])(
   'accepts a matching status without an order echo and with optional text %s',
   async (state) => {
     const config = { ...settings(credentials), dispatcher: {} as Agent }
@@ -392,7 +395,7 @@ it.each(['', '<status>partially_completed</status>', '<status>unknown</status>']
     )
     await expect(
       verifyCharge(config, { kind: 'reconcile', orderNumber: 'ref' }, 100),
-    ).resolves.toMatchObject({ responseCode: '0' })
+    ).resolves.toMatchObject({ responseCode: '0', outcome: 'paid' })
   },
 )
 
@@ -449,7 +452,7 @@ it.each(['declined', 'voided'])(
     )
     expect(response.status).toBe(200)
     expect(tx).toMatchObject({
-      status: 'failed',
+      status: 'pending',
       corvuspay: { status, responseCode: '05', transId: 'charge' },
     })
     expect(payload.db.updateOne).not.toHaveBeenCalled()
@@ -508,7 +511,7 @@ it.each(['get', 'post'])(
     })
     await start()
     const navigate = (path: string, changes = {}) => {
-      const data = { ...signed(), next: 'https://other.example.com', ...changes }
+      const data = { ...signed(), ...changes }
       return adapter
         .endpoints!.find((e) => e.path === path && e.method === method)!
         .handler(
@@ -520,10 +523,12 @@ it.each(['get', 'post'])(
           }),
         )
     }
-    const cancel = await navigate('/cancel')
+    const cancel = await navigate('/cancel', { next: 'https://other.example.com' })
     expect(cancel.status).toBe(303)
     expect(cancel.headers.get('location')).toBe('https://shop.example.com/basket')
     expect(tx.status).toBe('pending')
+    const extra = await navigate('/return', { next: 'https://other.example.com' })
+    expect(extra.headers.get('location')).toBe('https://shop.example.com/check')
     const bad = await navigate('/return', { signature: 'bad' })
     expect(bad.status).toBe(303)
     expect(bad.headers.get('location')).toBe('https://shop.example.com/check')
@@ -602,4 +607,49 @@ it.each(['failed', 'cancelled', 'expired'])(
 it('requires a certificate for pending payment sweeps', async () => {
   const { req, adapter } = fixture()
   await expect(adapter.reconcilePending(req)).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
+})
+
+it('refuses the certificate bypass in production even for a test store', () => {
+  vi.stubEnv('NODE_ENV', 'production')
+  try {
+    expect(() => corvuspayAdapter(sandbox)).toThrow(/skipSandboxStatus.*production/)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it.each([
+  { customerEmail: 'order_number@example.com' },
+  { billingAddress: { city: 'cardholder_address' } },
+  { shippingAddress: { firstName: 'response_code' } },
+  { shippingAddress: { phone: '123\n456' } },
+])('rejects ambiguous prefill before creating a transaction %j', async (changes) => {
+  const { start, payload, data } = fixture()
+  Object.assign(data, changes)
+  await expect(start()).rejects.toMatchObject({ code: 'INVALID_CHECKOUT_FIELD' })
+  expect(payload.create).not.toHaveBeenCalled()
+})
+
+it('checks stored prefill again immediately before signing', async () => {
+  const { start, route, tx } = fixture()
+  const query = Object.fromEntries(new URL((await start()).redirect).searchParams)
+  tx.corvuspay.snapshot.shippingAddress.city = 'order_number'
+  expect((await route('/redirect', query)).status).toBe(503)
+})
+
+it('rejects unexpected signed strings on both callbacks before looking up the order', async () => {
+  const { start, req, adapter, signed, payload } = fixture()
+  await start()
+  const { signature: _, ...proof } = signed()
+  for (const path of ['/webhook', '/return']) {
+    const fields = { ...proof, extra: 'unexpected' }
+    const handler = adapter.endpoints!.find((e) => e.path === path && e.method === 'post')!.handler
+    const response = await handler(Object.assign(req, {
+      method: 'POST',
+      headers: new Headers(),
+      json: async () => ({ ...fields, signature: calculateSignature(fields, credentials.secretKey) }),
+    }))
+    expect(response.status).toBe(403)
+  }
+  expect(payload.find).not.toHaveBeenCalled()
 })

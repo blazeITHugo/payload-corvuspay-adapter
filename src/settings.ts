@@ -20,6 +20,8 @@ export function settings(options: CorvusPayAdapterArgs): Settings {
     throw new PaymentError('Separate authorization and capture are unsupported')
   if (options.mode != null && !['mock', 'live'].includes(options.mode))
     throw new PaymentError('Invalid CorvusPay mode')
+  if (options.skipSandboxStatus && process.env.NODE_ENV === 'production')
+    throw new PaymentError('skipSandboxStatus is forbidden when NODE_ENV=production')
   const mock = resolvePaymentMode({ mode: options.mode ?? 'live' }) === 'mock'
   if ((mock || options.skipSandboxStatus) && !testMode)
     throw new PaymentError('Simulation requires explicit test mode')
