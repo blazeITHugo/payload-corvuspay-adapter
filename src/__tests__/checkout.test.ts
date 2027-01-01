@@ -527,18 +527,19 @@ it.each(['get', 'post'])(
     expect(cancel.status).toBe(303)
     expect(cancel.headers.get('location')).toBe('https://shop.example.com/basket')
     expect(tx.status).toBe('pending')
-    const extra = await navigate('/return', { next: 'https://other.example.com' })
-    expect(extra.headers.get('location')).toBe('https://shop.example.com/check')
     const bad = await navigate('/return', { signature: 'bad' })
     expect(bad.status).toBe(303)
     expect(bad.headers.get('location')).toBe('https://shop.example.com/check')
     Object.assign(tx, { status: 'succeeded', order: 9 })
-    const result = await navigate('/return')
-    expect(result.status).toBe(303)
-    expect(result.headers.get('referrer-policy')).toBe('no-referrer')
-    expect(result.headers.get('location')).toBe(
-      'https://shop.example.com/thanks#order_number=' + tx.corvuspay.orderNumber,
-    )
+    // An unsigned extra parameter is ignored and never chooses the destination.
+    for (const changes of [{}, { next: 'https://other.example.com', utm_source: 'mail' }]) {
+      const result = await navigate('/return', changes)
+      expect(result.status).toBe(303)
+      expect(result.headers.get('referrer-policy')).toBe('no-referrer')
+      expect(result.headers.get('location')).toBe(
+        'https://shop.example.com/thanks#order_number=' + tx.corvuspay.orderNumber,
+      )
+    }
   },
 )
 
@@ -668,7 +669,7 @@ it('checks stored prefill again immediately before signing', async () => {
   expect((await route('/redirect', query)).status).toBe(503)
 })
 
-it('rejects unexpected signed strings on both callbacks before looking up the order', async () => {
+it('rejects an unexpected webhook field and a return signed over one before looking up the order', async () => {
   const { start, req, adapter, signed, payload } = fixture()
   await start()
   const { signature: _, ...proof } = signed()
