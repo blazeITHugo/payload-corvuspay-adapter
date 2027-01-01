@@ -84,7 +84,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "payload": "3.97.0",
-    "payload-payment-shared": "^0.3.1",
+    "payload-payment-shared": "^0.3.0",
     "react": "^19.0.1",
     "react-dom": "^19.2.9",
     "tsup": "^8.5.1",

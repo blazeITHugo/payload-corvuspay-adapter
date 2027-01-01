@@ -34,8 +34,8 @@ importers:
         specifier: 3.97.0
         version: 3.97.0(graphql@16.14.2)(typescript@5.9.3)
       payload-payment-shared:
-        specifier: ^0.3.1
-        version: 0.3.1(@payloadcms/db-postgres@3.97.0(payload@3.97.0(graphql@16.14.2)(typescript@5.9.3)))(payload@3.97.0(graphql@16.14.2)(typescript@5.9.3))
+        specifier: ^0.3.0
+        version: 0.3.0(@payloadcms/db-postgres@3.97.0(payload@3.97.0(graphql@16.14.2)(typescript@5.9.3)))(payload@3.97.0(graphql@16.14.2)(typescript@5.9.3))
       react:
         specifier: ^19.0.1
         version: 19.3.1
@@ -2094,8 +2094,8 @@ packages:
     resolution: {integrity: sha512-//nshmD55c46FuFw26xV/xFAaB5HF9Xdap7HJBBnrKdAd6/GxDBaNA1870O79+9ueg61cZLSVc+OaFlfmObYVQ==}
     engines: {node: '>= 14.16'}
 
-  payload-payment-shared@0.3.1:
-    resolution: {integrity: sha512-LfiQKWVb6h8jR5zI4ppGALbuiwiEpag98UqMrSAMJ6C9p5chm6qALnTXR8foBN1FkWyeioltlmYbbD0aZS8gOw==}
+  payload-payment-shared@0.3.0:
+    resolution: {integrity: sha512-nifTz8TCzFEvB+2+OOsbX6FBQV3kTefgdU1hmMQJSWnBkd/bLy3A0EPXVMbwGQUlSCoat3zVoGFnLRXeBBdPNQ==}
     engines: {node: '>=22.13.0'}
     peerDependencies:
       '@payloadcms/db-postgres': ^3.90.0
@@ -4469,7 +4469,7 @@ snapshots:
 
   pathval@2.0.1: {}
 
-  payload-payment-shared@0.3.1(@payloadcms/db-postgres@3.97.0(payload@3.97.0(graphql@16.14.2)(typescript@5.9.3)))(payload@3.97.0(graphql@16.14.2)(typescript@5.9.3)):
+  payload-payment-shared@0.3.0(@payloadcms/db-postgres@3.97.0(payload@3.97.0(graphql@16.14.2)(typescript@5.9.3)))(payload@3.97.0(graphql@16.14.2)(typescript@5.9.3)):
     dependencies:
       '@payloadcms/db-postgres': 3.97.0(payload@3.97.0(graphql@16.14.2)(typescript@5.9.3))
       payload: 3.97.0(graphql@16.14.2)(typescript@5.9.3)
