@@ -1,3 +1,6 @@
 allowBuilds:
   esbuild: true
   sharp: true
+# First-party sibling, pinned by lockfile integrity and published with provenance.
+minimumReleaseAgeExclude:
+  - payload-payment-shared

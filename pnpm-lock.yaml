@@ -2095,7 +2095,7 @@ packages:
     engines: {node: '>= 14.16'}
 
   payload-payment-shared@0.3.0:
-    resolution: {integrity: sha512-nifTz8TCzFEvB+2+OOsbX6FBQV3kTefgdU1hmMQJSWnBkd/bLy3A0EPXVMbwGQUlSCoat3zVoGFnLRXeBBdPNQ==}
+    resolution: {integrity: sha512-OZ6FIJ2lEmlZTEg0K62aD9NGgGQ7TS3DCB+kiEPoJn+hingJakXWLE/g0PrnlwOfzTC6AT2XniJtS+gmcKzgfg==}
     engines: {node: '>=22.13.0'}
     peerDependencies:
       '@payloadcms/db-postgres': ^3.90.0
