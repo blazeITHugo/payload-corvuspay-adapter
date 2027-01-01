@@ -28,11 +28,13 @@ export function authenticate(
   const allowed = callbackFields[kind]
   const fields: Record<string, string> = {}
   for (const [key, value] of Object.entries(body)) {
-    if (key === 'signature') continue
-    if (config.mock && kind === 'return' && key === 'locale' && value === (config.locale ?? 'rs'))
+    if (key === 'signature' || typeof value !== 'string') continue
+    if (!allowed.includes(key)) {
+      // Only notifications have a closed set of signed fields. Returns also
+      // carry storefront parameters and stock provider credentials.
+      if (kind === 'webhook') throw invalid
       continue
-    if (typeof value !== 'string') continue
-    if (!allowed.includes(key)) throw invalid
+    }
     fields[key] = value
   }
   if (!verifySignature(fields, signature, config.secretKey)) throw invalid

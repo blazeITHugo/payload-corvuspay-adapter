@@ -575,6 +575,25 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     })
     await verify()
   })
+  await t.test('stock provider credentials and currency accompany the signed return', async () => {
+    const { buyer, start, verify } = await fixture()
+    const { proof, id } = await start()
+    const { cartID, secret, customerEmail } = buyer
+    const additionalData = { customerEmail, ...proof }
+    const response = await call('confirm-order', { cartID, currency: 'RSD', secret, ...additionalData })
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).transactionID, id)
+    await verify()
+  })
+  await t.test('GET return ignores unrelated query parameters', async () => {
+    const { start, verify } = await fixture()
+    const { proof } = await start()
+    const query = new URLSearchParams({ ...proof, utm_source: 'checkout' })
+    const response = await call('return?' + query)
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).status, 'paid')
+    await verify()
+  })
   await t.test(
     'stock confirm-order finalizes once, unsigned replay cannot see the order',
     async () => {

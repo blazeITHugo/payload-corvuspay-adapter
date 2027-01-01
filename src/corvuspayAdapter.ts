@@ -44,10 +44,7 @@ export function corvuspayAdapter(options: CorvusPayAdapterArgs) {
     initiatePayment: initiate(config),
     endpoints: endpoints(config),
     async confirmOrder(plugin) {
-      // Stock buyer credentials are transport fields, never part of a gateway signature.
-      const fields: Record<string, unknown> = { ...plugin.data }
-      for (const key of ['cartID', 'customerEmail', 'secret']) delete fields[key]
-      const proof = authenticate(config, fields, 'return')
+      const proof = authenticate(config, plugin.data, 'return')
       const result = await settle(config, plugin.req, proof, plugin)
       if (!('orderID' in result)) throw new Error('Payment not confirmed')
       return {
