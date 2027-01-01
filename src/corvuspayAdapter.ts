@@ -18,6 +18,8 @@ export function corvuspayAdapter(options: CorvusPayAdapterArgs) {
     { name: 'test', type: 'checkbox' },
     { name: 'mock', type: 'checkbox' },
     { name: 'reconcileAt', type: 'date', index: true },
+    { name: 'reconcileFailures', type: 'number' },
+    { name: 'manualReview', type: 'text' },
     { name: 'snapshot', type: 'json' },
     { name: 'closedStatus', type: 'text' },
     { name: 'addressReview', type: 'checkbox' },

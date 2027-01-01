@@ -64,7 +64,8 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     for (const key of Object.keys(fields).sort()) hmac.update(key).update(fields[key])
     return hmac.digest('hex')
   }
-  const payments = new Map<string, { amount: number; status: string }>()
+  type Payment = { amount: number; status: string; down?: boolean }
+  const payments = new Map<string, Payment>()
   let calls = 0
   const original = globalThis.fetch
   globalThis.fetch = async (url, init) => {
@@ -83,6 +84,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     )
     calls++
     const payment = payments.get(order_number)!
+    if (payment.down) throw new TypeError('fetch failed')
     return new Response(`<trans-status><order-number>${order_number}</order-number>
       <transaction-amount>${payment.amount}</transaction-amount><currency-code>941</currency-code>
       <response-code>${payment.status === 'declined' ? '51' : '0'}</response-code><status>${payment.status}</status></trans-status>`)
@@ -225,7 +227,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       assert.equal(fields.amount, '29.98')
       assert.equal(fields.success_url, 'https://store.example/api/payments/corvuspay/return')
       assert.equal((await call('redirect' + url.search + '&t=https://example.com')).status, 400)
-      const payment = { amount: 2998, status: 'completed' }
+      const payment: Payment = { amount: 2998, status: 'completed' }
       payments.set(orderNumber, payment)
       const success = { approval_code: 'APPROVED', language: 'sr', order_number: orderNumber }
       const proof = { ...success, signature: sign(success) }
@@ -329,44 +331,185 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     assert.ok(!tx.order)
   })
 
-  await t.test('sweeps rotate past unavailable rows and expire abandoned checkouts locally', async () => {
-    const req = await createLocalReq({}, payload)
-    const sweep = (maxAgeHours?: number) =>
-      adapter.reconcilePending(req, { olderThanMinutes: 0, limit: 1, maxAgeHours })
-    for (const options of [{ limit: 101 }, { maxAgeHours: 0.5 }, { maxAgeHours: NaN }])
-      await assert.rejects(adapter.reconcilePending(req, options), /sweep parameters/)
-    const a = await (await fixture()).start()
-    const b = await (await fixture()).start()
-    a.payment.amount = 1
-    assert.deepEqual((await sweep()).results, [{ orderNumber: a.orderNumber, status: 'unavailable' }])
-    assert.deepEqual((await sweep()).results, [{ orderNumber: b.orderNumber, status: 'paid' }])
-    await payload.update({
-      collection: 'transactions',
-      id: a.id,
-      data: { createdAt: new Date(Date.now() - 2 * 3_600_000).toISOString() },
-    })
-    assert.equal((await sweep()).results[0].status, 'unavailable')
-    const before = calls
-    assert.equal((await sweep(1)).results[0].status, 'expired')
-    assert.deepEqual((await sweep()).results, [])
-    assert.equal(calls, before)
-    assert.equal((await payload.findByID({ collection: 'transactions', id: a.id })).status, 'expired')
-    a.payment.amount = 2998
-    assert.equal((await adapter.reconcile(req, a.orderNumber)).status, 'review')
+  await t.test(
+    'sweeps rotate past unavailable rows and expire only on a readable gateway answer',
+    async () => {
+      const req = await createLocalReq({}, payload)
+      const sweep = (maxAgeHours?: number) =>
+        adapter.reconcilePending(req, { olderThanMinutes: 0, limit: 1, maxAgeHours })
+      for (const options of [{ limit: 101 }, { maxAgeHours: 0.5 }, { maxAgeHours: NaN }])
+        await assert.rejects(adapter.reconcilePending(req, options), /sweep parameters/)
+      const a = await (await fixture()).start()
+      const b = await (await fixture()).start()
+      a.payment.amount = 1
+      assert.deepEqual((await sweep()).results, [
+        { orderNumber: a.orderNumber, status: 'unavailable' },
+      ])
+      assert.deepEqual((await sweep()).results, [{ orderNumber: b.orderNumber, status: 'paid' }])
+      await age(a.id, 2)
+      assert.equal((await sweep()).results[0].status, 'unavailable')
+      // At the age limit an unreadable answer closes nothing and backs off.
+      let before = calls
+      assert.deepEqual((await sweep(1)).results, [
+        { orderNumber: a.orderNumber, status: 'unavailable' },
+      ])
+      assert.equal(calls, before + 1)
+      let tx = await row(a.id)
+      assert.equal(tx.status, 'pending')
+      assert.equal(tx.corvuspay.reconcileFailures, 1)
+      assert.ok(Date.parse(tx.corvuspay.reconcileAt) > Date.now() + 20 * 60_000)
+      // The hook-less bookkeeping write leaves the rest of the group alone.
+      assert.equal(tx.corvuspay.snapshot.subtotalMinor, 2998)
+      assert.equal(tx.corvuspay.orderNumber, a.orderNumber)
+      assert.deepEqual((await sweep(1)).results, [])
+      assert.equal(calls, before + 1)
+      // A readable answer that is not a payment expires it, once.
+      Object.assign(a.payment, { amount: 2998, status: 'declined' })
+      await due(a.id)
+      before = calls
+      assert.deepEqual((await sweep(1)).results, [
+        { orderNumber: a.orderNumber, status: 'expired' },
+      ])
+      assert.equal(calls, before + 1)
+      await due(a.id)
+      assert.deepEqual((await sweep(1)).results, [])
+      assert.equal(calls, before + 1)
+      tx = await row(a.id)
+      assert.equal(tx.status, 'expired')
+      assert.equal(tx.corvuspay.status, 'declined')
+      a.payment.status = 'completed'
+      assert.equal((await adapter.reconcile(req, a.orderNumber)).status, 'review')
+    },
+  )
 
-    const c = await (await fixture()).start()
-    await payload.update({
-      collection: 'transactions',
-      id: c.id,
-      data: {
-        createdAt: new Date(Date.now() - 25 * 3_600_000).toISOString(),
-        corvuspay: { status: 'pending', responseCode: '0' },
-      },
-    })
-    const previous = calls
-    assert.deepEqual((await sweep()).results, [{ orderNumber: c.orderNumber, status: 'expired' }])
-    assert.equal(calls, previous)
+  await t.test(
+    'a payment never checked before the age limit still becomes exactly one order',
+    async () => {
+      const { start, verify } = await fixture()
+      const { id, orderNumber } = await start()
+      // The scheduler was down. Nobody returned and no notification arrived.
+      await age(id, 25)
+      const req = await createLocalReq({}, payload)
+      const sweep = () => adapter.reconcilePending(req, { olderThanMinutes: 0 })
+      const before = calls
+      assert.deepEqual((await sweep()).results, [{ orderNumber, status: 'paid' }])
+      assert.equal(calls, before + 1)
+      assert.deepEqual((await sweep()).results, [])
+      await verify()
+    },
+  )
+
+  await t.test(
+    'a gateway outage at the age limit keeps the payment and the sweep settles it later',
+    async () => {
+      const { start, verify } = await fixture()
+      const { id, orderNumber, payment } = await start()
+      await age(id, 72)
+      const req = await createLocalReq({}, payload)
+      const sweep = () => adapter.reconcilePending(req, { olderThanMinutes: 0 })
+      payment.down = true
+      let wait = 0
+      for (const failures of [1, 2, 3]) {
+        assert.deepEqual((await sweep()).results, [{ orderNumber, status: 'unavailable' }])
+        const tx = await row(id)
+        assert.equal(tx.status, 'pending')
+        assert.equal(tx.corvuspay.reconcileFailures, failures)
+        const next = Date.parse(tx.corvuspay.reconcileAt) - Date.now()
+        assert.ok(next > wait * 1.5, 'each failed check waits longer')
+        wait = next
+        assert.deepEqual((await sweep()).results, [])
+        await due(id)
+      }
+      payment.down = false
+      assert.deepEqual((await sweep()).results, [{ orderNumber, status: 'paid' }])
+      await verify()
+    },
+  )
+
+  await t.test('a row the sweep cannot read backs off and ends in manual review', async () => {
+    const bad = await (await fixture()).start()
+    const good = await fixture()
+    const paid = await good.start()
+    // Stored data that fails the adapter's own check, as after a manual edit.
+    await payload.db.updateOne({ collection: 'transactions', id: bad.id, data: { amount: 0 } })
+    const req = await createLocalReq({}, payload)
+    const sweep = () => adapter.reconcilePending(req, { olderThanMinutes: 0, limit: 1 })
+    assert.deepEqual((await sweep()).results, [
+      { orderNumber: bad.orderNumber, status: 'unavailable' },
+    ])
+    // It no longer takes the only slot of the next run.
+    assert.deepEqual((await sweep()).results, [{ orderNumber: paid.orderNumber, status: 'paid' }])
+    await good.verify()
+    const before = calls
+    for (let failures = 2; failures <= 12; failures++) {
+      await due(bad.id)
+      assert.deepEqual((await sweep()).results, [
+        { orderNumber: bad.orderNumber, status: failures < 12 ? 'unavailable' : 'manual-review' },
+      ])
+      assert.equal((await row(bad.id)).corvuspay.reconcileFailures, failures)
+    }
+    assert.equal(calls, before)
+    const tx = await row(bad.id)
+    assert.equal(tx.status, 'pending')
+    assert.equal(tx.corvuspay.manualReview, 'unreadable')
+    await due(bad.id)
+    assert.deepEqual((await sweep()).results, [])
   })
+
+  await t.test(
+    'a paid verdict that cannot become an order leaves the sweep for manual review',
+    async () => {
+      const req = await createLocalReq({}, payload)
+      const sweep = () => adapter.reconcilePending(req, { olderThanMinutes: 0 })
+      const update = payload.db.updateOne
+      const failing = async <T>(run: () => Promise<T>) => {
+        payload.db.updateOne = async (args) => {
+          if (args.collection === 'products') throw new Error('injected inventory failure')
+          return update.call(payload.db, args)
+        }
+        try {
+          return await run()
+        } finally {
+          payload.db.updateOne = update
+        }
+      }
+      // Staff reversed the charge in the merchant portal. Polling cannot help.
+      const a = await (await fixture()).start()
+      assert.equal((await failing(a.notify)).status, 503)
+      assert.equal((await row(a.id)).corvuspay.status, 'completed')
+      await age(a.id, 30 * 24)
+      a.payment.status = 'declined'
+      assert.deepEqual((await sweep()).results, [
+        { orderNumber: a.orderNumber, status: 'manual-review' },
+      ])
+      let tx = await row(a.id)
+      assert.equal(tx.status, 'pending')
+      assert.equal(tx.corvuspay.manualReview, 'paid-without-order')
+      assert.equal(tx.corvuspay.status, 'completed')
+      await due(a.id)
+      assert.deepEqual((await sweep()).results, [])
+
+      // The order write keeps failing: a bounded number of checks, then review.
+      const kept = await fixture()
+      const b = await kept.start()
+      assert.equal((await failing(b.notify)).status, 503)
+      await age(b.id, 25)
+      for (let failures = 1; failures <= 12; failures++) {
+        assert.deepEqual((await failing(sweep)).results, [
+          { orderNumber: b.orderNumber, status: failures < 12 ? 'unavailable' : 'manual-review' },
+        ])
+        await due(b.id)
+      }
+      assert.deepEqual((await sweep()).results, [])
+      tx = await row(b.id)
+      assert.equal(tx.status, 'pending')
+      assert.equal(tx.corvuspay.manualReview, 'paid-without-order')
+      // Once staff fix the cause, a manual check still creates the one order.
+      assert.equal((await adapter.reconcile(req, b.orderNumber)).status, 'paid')
+      assert.ok(!(await row(b.id)).corvuspay.manualReview)
+      await kept.verify()
+    },
+  )
 
   await t.test('a checkout address cannot authorize a decline on another cart', async () => {
     const victim = await fixture()

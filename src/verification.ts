@@ -6,7 +6,7 @@ import { getPaymentStatus, formatAmount } from './utils/api'
 export type Proof =
   | { kind: 'return'; orderNumber: string; approvalCode: string }
   | { kind: 'webhook'; orderNumber: string; fields: Record<string, string> }
-  | { kind: 'reconcile'; orderNumber: string }
+  | { kind: 'reconcile'; orderNumber: string; final?: boolean }
 
 export function validReference(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)

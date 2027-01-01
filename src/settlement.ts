@@ -38,6 +38,8 @@ type Transaction = Record<string, unknown> & {
     responseCode?: string
     closedStatus?: string
     duplicateOrder?: number
+    reconcileFailures?: number
+    manualReview?: string
     snapshot: {
       items: TransactionLine[]
       description?: string
@@ -245,7 +247,9 @@ export async function settle(
     if (replay) checkWebhook(proof, first.amount)
     else verdict = await verifyCharge(config, proof, first.amount)
     if (verdict?.outcome === 'paid') verified = first
-    const { outcome, ...corvuspay } = verdict ?? { outcome: 'replay' }
+    const { outcome, ...fields } = verdict ?? { outcome: 'replay' }
+    // A fresh gateway answer supersedes the sweep's manual-review mark.
+    const corvuspay = { ...fields, manualReview: null }
     if (stock && !(await initTransaction(req))) throw unavailable()
     const attempt = (omitAddress = false) =>
       withPaymentLock(payload, req, 'payment:cart:' + cartId, async () => {
@@ -282,8 +286,13 @@ export async function settle(
         if (outcome === 'replay' && !duplicate) throw unavailable()
         if (outcome === 'pending') {
           // A stale decline must not erase a verified charge saved after rollback.
-          if (tx.status === 'pending' && !savedCharge(tx.corvuspay))
-            await update({ corvuspay })
+          if (tx.status === 'pending' && !savedCharge(tx.corvuspay)) {
+            // Only the sweep's last check at the age limit closes a payment,
+            // and only on this readable answer that is not a payment.
+            const expire = proof.kind === 'reconcile' && proof.final === true
+            await update(expire ? { status: 'expired', corvuspay } : { corvuspay })
+            if (expire) return { status: 'expired' as const, transactionID: tx.id }
+          }
           return { status: outcome, transactionID: tx.id }
         }
         if (!duplicate && ['failed', 'cancelled', 'expired'].includes(tx.status)) {
