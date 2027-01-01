@@ -16,7 +16,7 @@ export const CORVUSPAY_CHECKOUT_URL_TEST = 'https://wallet.test.corvuspay.com/ch
 
 /**
  * CorvusPay Management API URL (production)
- * Used for: complete, cancel, refund, partial_refund, status, next_sub_payment
+ * Used for: refund and status
  * Requires client certificate authentication
  */
 export const CORVUSPAY_API_URL = 'https://cps.corvus.hr/'

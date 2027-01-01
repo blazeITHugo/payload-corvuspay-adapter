@@ -1,6 +1,6 @@
 import { it, expect, vi, afterEach } from 'vitest'
 import type { Agent } from 'undici'
-import { refundPayment, partialRefundPayment, REFUND_REQUEST_TIMEOUT_MS } from '../refund'
+import { refundPayment, REFUND_REQUEST_TIMEOUT_MS } from '../refund'
 import * as tls from '../utils/tls'
 
 const config = { storeId: 'fixture', secretKey: 'secret', testMode: true }
@@ -96,43 +96,28 @@ it('closes owned agents on success and transport error', async () => {
       ),
     )
     .mockRejectedValueOnce(new Error())
-  const partial = () =>
-    partialRefundPayment(
+  const full = () =>
+    refundPayment(
       { ...config, certificateBase64: 'fixture', certificatePassword: 'fixture' },
       'reference',
-      { amountMinor: 100, transactionAmountMinor: 501 },
+      { amountMinor: 501, transactionAmountMinor: 501 },
     )
-  expect(await partial()).toEqual({ success: true, refundId: 'approval' })
-  expect(send.mock.calls[0][0]).toBe('https://testcps.corvus.hr/partial_refund')
-  expect(Object.fromEntries(send.mock.calls[0][1]?.body as URLSearchParams)).toEqual({
-    order_number: 'reference',
-    store_id: 'fixture',
-    version: '1.6',
-    new_amount: '1.00',
-    currency: 'RSD',
-    hash: '6c71e939db70de8fd27315961ae13840ae158958',
-  })
-  await expect(partial()).rejects.toMatchObject({ details: { outcome: 'unknown' } })
+  expect(await full()).toEqual({ success: true, refundId: 'approval' })
+  expect(send.mock.calls[0][0]).toBe('https://testcps.corvus.hr/refund')
+  await expect(full()).rejects.toMatchObject({ details: { outcome: 'unknown' } })
   expect(close).toHaveBeenCalledTimes(2)
 })
 
-it.each([refundPayment, partialRefundPayment])(
-  'refuses positional units and excessive refunds',
-  async (refund) => {
-    const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
-    // @ts-expect-error 0.4 callers must migrate explicitly
-    await expect(refund({ ...config, dispatcher }, 'reference', 501)).rejects.toMatchObject({
-      details: { outcome: 'not_sent' },
-    })
-    await expect(
-      refund({ ...config, dispatcher }, 'reference', {
-        amountMinor: 502,
-        transactionAmountMinor: 501,
-      }),
-    ).rejects.toMatchObject({ details: { outcome: 'not_sent' } })
-    expect(send).not.toHaveBeenCalled()
-  },
-)
+it('refuses positional units, partial and excessive refunds before sending', async () => {
+  const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+  // @ts-expect-error 0.4 callers must migrate explicitly
+  await expect(refundPayment({ ...config, dispatcher }, 'reference', 501)).rejects.toMatchObject({
+    details: { outcome: 'not_sent' },
+  })
+  for (const amount of [100, 502])
+    await expect(issue({}, amount)).rejects.toMatchObject({ details: { outcome: 'not_sent' } })
+  expect(send).not.toHaveBeenCalled()
+})
 
 it('distinguishes a gateway refusal on HTTP 400 from an unknown proxy response', async () => {
   vi.spyOn(globalThis, 'fetch')

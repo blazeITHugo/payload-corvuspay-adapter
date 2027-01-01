@@ -27,12 +27,12 @@ export interface RefundAmount {
   transactionAmountMinor: number
 }
 
-async function send(
+export async function refundPayment(
   config: RefundConfig,
-  endpoint: 'refund' | 'partial_refund',
   orderNumber: string,
   input: RefundAmount,
 ): Promise<RefundResult> {
+  const endpoint = 'refund'
   const notSent = (code: string) =>
     new PaymentError('Invalid CorvusPay refund configuration or input', {
       code,
@@ -49,9 +49,7 @@ async function send(
     !Number.isSafeInteger(amountMinor) ||
     !Number.isSafeInteger(transactionAmountMinor) ||
     amountMinor <= 0 ||
-    (endpoint === 'refund'
-      ? amountMinor !== transactionAmountMinor
-      : amountMinor >= transactionAmountMinor)
+    amountMinor !== transactionAmountMinor
   )
     throw notSent('REFUND_INVALID_INPUT')
 
@@ -68,14 +66,6 @@ async function send(
 
   // The PHP SDK hashes the ordered values, without field names or separators.
   const body = new URLSearchParams({ order_number: orderNumber, store_id: storeId })
-  if (endpoint === 'partial_refund') {
-    body.set('version', '1.6')
-    body.set(
-      'new_amount',
-      Math.floor(amountMinor / 100) + '.' + String(amountMinor % 100).padStart(2, '0'),
-    )
-    body.set('currency', currency)
-  }
   body.set('hash', calculateSha1Hash(secretKey + [...body.values()].join('')))
 
   let httpStatus: number | undefined
@@ -118,16 +108,4 @@ async function send(
   } finally {
     if (!config.dispatcher) await dispatcher.close().catch(() => undefined)
   }
-}
-
-export function refundPayment(config: RefundConfig, orderNumber: string, input: RefundAmount) {
-  return send(config, 'refund', orderNumber, input)
-}
-
-export function partialRefundPayment(
-  config: RefundConfig,
-  orderNumber: string,
-  input: RefundAmount,
-) {
-  return send(config, 'partial_refund', orderNumber, input)
 }

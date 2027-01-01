@@ -135,27 +135,29 @@ Monitor aging pending rows, unavailable results and settlement failures. The log
 ## Refunds
 
 ```ts
-import { partialRefundPayment } from 'payload-corvuspay-adapter/refund'
+import { refundPayment } from 'payload-corvuspay-adapter/refund'
 
-const result = await partialRefundPayment(
+const result = await refundPayment(
   { storeId, secretKey, certificateBase64, certificatePassword, testMode: transaction.corvuspay.test },
   transaction.corvuspay.orderNumber,
-  { amountMinor: 1001, transactionAmountMinor: transaction.amount },
+  { amountMinor: transaction.amount, transactionAmountMinor: transaction.amount },
 )
 ```
 
-`refundPayment` and `partialRefundPayment` accept a required object of **integer minor units**. This breaks 0.4 calls with a positional major-unit number. Read `transactionAmountMinor` from the original trusted transaction. A full refund requires equality and sends no amount. A partial refund requires a positive smaller amount and sends the amount to refund as `new_amount` (10.01 RSD above). Both require the original store, explicit boolean `testMode` and a PFX or caller-owned mTLS `dispatcher`. Internally created agents are closed after each call. There is no mock refund or automatic retry.
+**Full refunds only.** Partial refunds are excluded from 0.5.0 because the gateway meaning of `new_amount` is unverified. The full refund request follows the vendor PHP SDK and has not been run against the gateway.
+
+`refundPayment` requires two equal, positive **integer minor-unit** amounts from the trusted transaction. It sends no amount to the gateway. This breaks 0.4 calls with a positional major-unit number. Supply the original store, explicit boolean `testMode` and a PFX or caller-owned mTLS `dispatcher`. Internally created agents are closed after each call. There is no mock refund or automatic retry.
 
 - A confirmed refund returns `{ success: true }` and optionally `refundId` from the gateway approval code.
 - An explicit refusal, including a gateway `<errors>` description on HTTP 400, returns `{ success: false, error }`.
 - Local validation failures throw `PaymentError` with `details.outcome === 'not_sent'`.
-- Network errors, the 30-second timeout, other HTTP failures and ambiguous responses throw with `details.outcome === 'unknown'`. **Keep the refund pending and reconcile in the portal before retrying.** Treat `details.httpStatus` and the response excerpt `details.body` (up to 1,024 characters) as sensitive. Maintain a durable refund ledger and enforce cumulative limits yourself. These helpers do not update Payload.
+- Network errors, the 30-second timeout, other HTTP failures and ambiguous responses throw with `details.outcome === 'unknown'`. **Keep the refund pending and reconcile in the portal before retrying.** Treat `details.httpStatus` and the response excerpt `details.body` (up to 1,024 characters) as sensitive. Maintain a durable refund ledger and enforce cumulative limits yourself. This helper does not update Payload.
 
 ## Not verified against the live gateway
 
-Tests use simulated replies. Before taking payments, exercise a sandbox sale through card authentication, both browser return methods, a cancellation, a missed callback, status retrieval and both refund types. Confirm PFX acceptance, webhook availability, encoding, retries, UTC timestamps, version 1.6, the signed fields and the meaning of refund approval codes.
+Tests use simulated replies. Before taking payments, exercise a sandbox sale through card authentication, both browser return methods, a cancellation, a missed callback, status retrieval and a full refund. Confirm PFX acceptance, webhook availability, encoding, retries, UTC timestamps, version 1.6, the signed fields and the meaning of refund approval codes.
 
-Remaining differences from the production integration are listed below. No successful live refund capture was available. Refunds follow the vendor’s public PHP SDK (`corvuspay/corvuspay_wallet_php_sdk`) and remain unverified live.
+Remaining differences from the production integration are listed below.
 
 | Area | Production integration | Public 0.5 |
 | --- | --- | --- |
@@ -169,6 +171,6 @@ Remaining differences from the production integration are listed below. No succe
 | Status XML | Lenient parser v4 and numeric conversion | Parser v5, single root, no DTD or entity expansion. Permits leading whitespace, raw ampersands and integral decimal formatting. Rejects duplicate, nested and contradictory verdicts, a mismatched echo and non-decimal numeric syntax. |
 | Webhook | JSON, signed string fields, approved status, decimal prefix parsing | Also accepts forms. Checks the complete decimal amount, including JSON numbers, rounded to two places. Accepts approved, authorized and completed with an absent or zero response code. Rechecks new paid claims over mTLS. |
 | Webhook responses | Invalid signature 401, unknown reference 404, mismatch 400 | 403, 503 and 503 respectively. Signed declines and voids receive 200. |
-| Refund | Both endpoints use amount, numeric currency, timestamp and the status hash | Full signs key + order + store. Partial appends version + `new_amount` + `RSD`. Explicit mode, no mock refunds. |
+| Refund | Both endpoints use amount, numeric currency, timestamp and the status hash | Full signs key + order + store. Partial refunds are unavailable. Explicit mode, no mock refunds. |
 
 MIT

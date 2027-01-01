@@ -23,7 +23,7 @@ export type {
 } from './types'
 
 // Refund
-export { refundPayment, partialRefundPayment } from './refund'
+export { refundPayment } from './refund'
 export type { RefundResult, RefundConfig, RefundAmount } from './refund'
 
 export {
