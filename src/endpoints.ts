@@ -27,7 +27,11 @@ const escape = (value: string) =>
     .replaceAll('>', '&gt;')
     .replaceAll("'", '&#39;')
 
-async function redirect(config: Settings, req: PayloadRequest) {
+async function redirect(
+  config: Settings,
+  req: PayloadRequest,
+  unavailable: (status: number) => Response,
+) {
   requireVerification(config)
   const { order_number, token, t, target } = req.query
   if (
@@ -36,15 +40,15 @@ async function redirect(config: Settings, req: PayloadRequest) {
     !validReference(order_number) ||
     !verifySignature({ checkout: order_number }, token, checkoutKey(config.secretKey))
   )
-    return failure(400)
+    return unavailable(400)
   const tx = await lookup(config, req, order_number)
-  if (config.mock || tx.status !== 'pending' || tx.order) return failure(409)
+  if (config.mock || tx.status !== 'pending' || tx.order) return unavailable(409)
   const created = Date.parse(tx.createdAt)
-  if (!Number.isFinite(created) || Date.now() >= created + 30 * 60_000) return failure(410)
+  if (!Number.isFinite(created) || Date.now() >= created + 30 * 60_000) return unavailable(410)
   // Never take a URL or form fields from the caller.
   const action = getCheckoutUrl(config.testMode)
   if (action !== CORVUSPAY_CHECKOUT_URL && action !== CORVUSPAY_CHECKOUT_URL_TEST)
-    return failure(400)
+    return unavailable(400)
   const base = routeBase(config, req)
   const { shippingAddress, description } = tx.corvuspay.snapshot
   const prefill = (key: string) => {
@@ -154,7 +158,7 @@ export function endpoints(config: Settings): Endpoint[] {
     path,
     async handler(req) {
       const browser =
-        (path === '/return' || path === '/cancel') &&
+        (path === '/redirect' || path === '/return' || path === '/cancel') &&
         (req.headers?.get('sec-fetch-mode') === 'navigate' ||
           req.headers?.get('accept')?.includes('text/html'))
       const unavailable = (status: number) =>
@@ -162,7 +166,7 @@ export function endpoints(config: Settings): Endpoint[] {
       let reference: unknown
       try {
         if (path === '/start') return await start(config, req)
-        if (path === '/redirect') return await redirect(config, req)
+        if (path === '/redirect') return await redirect(config, req, unavailable)
         if (path === '/cancel')
           return browser
             ? landing(config, req, 'cancel')

@@ -653,3 +653,17 @@ it('rejects unexpected signed strings on both callbacks before looking up the or
   }
   expect(payload.find).not.toHaveBeenCalled()
 })
+
+it('sends expired and unavailable browser redirects to the configured pending page', async () => {
+  const { start, route, tx, req } = fixture({ storefrontUrls: { pending: '/check' } })
+  const fields = Object.fromEntries(new URL((await start()).redirect).searchParams)
+  Object.assign(req, { headers: new Headers({ 'Sec-Fetch-Mode': 'navigate' }) })
+  tx.createdAt = new Date(Date.now() - 31 * 60_000).toISOString()
+  for (const status of ['pending', 'succeeded']) {
+    tx.status = status
+    const response = await route('/redirect', fields)
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('https://shop.example.com/check')
+    expect(await response.text()).toBe('')
+  }
+})

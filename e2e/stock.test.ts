@@ -447,11 +447,10 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       assert.equal(paid.status, 'succeeded')
     },
   )
-  await t.test(
-    'a shipping validator rejecting only complete orders is retried without the address',
-    async () => {
+  for (const route of ['webhook', 'confirm-order']) {
+    await t.test(route + ' retries shipping-only validation failures without the address', async () => {
       const { start } = await fixture()
-      const { id, notify } = await start()
+      const { id, notify, stock } = await start()
       const group = payload.collections.orders.config.flattenedFields.find(
         (f) => f.name === 'shippingAddress',
       )
@@ -466,7 +465,19 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
           return true
         }
         const before = calls
-        assert.equal((await notify()).status, 200)
+        if (route === 'confirm-order') {
+          assert.equal((await stock()).status, 500)
+          const committed = await payload.findByID({ collection: 'transactions', id, depth: 0 })
+          assert.ok(committed.order)
+          const retry = await stock()
+          assert.equal(retry.status, 200)
+          assert.equal((await retry.json()).orderID, committed.order)
+          const orders = await payload.find({
+            collection: 'orders',
+            where: { transactions: { equals: id } },
+          })
+          assert.equal(orders.totalDocs, 1)
+        } else assert.equal((await notify()).status, 200)
         assert.equal(calls, before + 1)
       } finally {
         city.validate = validate
@@ -475,8 +486,8 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       assert.ok(tx.order)
       assert.equal(tx.corvuspay.addressReview, true)
       assert.equal(tx.status, 'succeeded')
-    },
-  )
+    })
+  }
 
   await t.test(
     'browser form POST uses 303 and only a paid return carries an opaque fragment',

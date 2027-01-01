@@ -77,6 +77,8 @@ All catalog, snapshot, order, transaction and hook amounts use **integer minor u
 
 Shipping addresses use scalar text fields from the order schema. Checkout trims values, drops unknown keys and checks required fields, length limits and field validators. Keep validators side-effect free. If an older address fails validation after payment, the adapter omits shipping, logs the reference and sets `corvuspay.addressReview`. Hold fulfillment until staff resolve it from the transaction snapshot. A shipping-only Payload validation error during order creation triggers one retry after rollback. Custom order schemas and hooks must allow the shipping address to be omitted for this recovery. Enforce additional delivery requirements in `validateCart`.
 
+If a host hook rejects the shipping address during stock `/confirm-order`, the retry can commit an order without shipping while the stock route returns **HTTP 500**. Its original finalizer has already been consumed. Retry the same signed confirmation with the same buyer credentials. It returns **HTTP 200** with the existing order when the cart is still readable. Do not start a second payment.
+
 - `validateCart(ctx)` may throw to stop checkout. The exported `CheckoutContext` includes the request, cart, customer ID, currency, addresses and `subtotalCents`.
 - `resolveDiscountCents(ctx)` returns a discount between zero and the goods subtotal. `resolveShippingCents({ ...ctx, goodsTotalCents })` returns a non-negative shipping charge. Both default to zero and may be async. Revalidate selections from `ctx.req.data` on your server. Client amounts never set these values.
 - The total must be positive. Optional `corvuspay.totalCents`, `corvuspay.expectedCurrency`, top-level `expectedCurrency` and legacy `pricing.grandTotal` (major units) only assert what the checkout displayed.
@@ -93,7 +95,7 @@ Paths are relative to `/api/payments/corvuspay` with the default API prefix.
 | --- | --- |
 | POST `/initiate` | Stock plugin route. Returns `redirect`, `orderNumber`, `transactionID` and `message`. |
 | POST `/start` | Available only with renamed carts. Use instead of stock initiation, which reads the literal carts collection before calling the adapter. Same JSON checkout body. Use `validateCart` for custom product validation. |
-| GET `/redirect` | Follow the signed URL unchanged. Forms expire locally after 30 minutes (410). A late verified payment can still settle. |
+| GET `/redirect` | Follow the signed URL unchanged. Forms expire locally after 30 minutes. Expired and unavailable navigations receive a 303 to the pending page. API clients receive 410 for expiry and 409 for a closed checkout. A late verified payment can still settle. |
 | GET or POST `/return` | Signed `order_number`, `approval_code`, optional `language`, and `signature`. POST accepts JSON or URL-encoded fields. API callers receive a JSON status. |
 | GET or POST `/cancel` | Informational only. Leaves payment state unchanged. API callers receive `{ status: 'cancelled' }`. |
 | POST `/webhook` | JSON or URL-encoded fields. Verify all string fields except `signature` with the gateway HMAC. Require a valid reference, matching major-unit `amount` and `currency`. Declined and voided notifications mark pending payments failed. Accepted notifications receive 200 and `{ "status": "OK" }`. |
