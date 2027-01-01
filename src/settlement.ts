@@ -34,6 +34,7 @@ type Transaction = Record<string, unknown> & {
     storeId: string
     test: boolean
     mock: boolean
+    responseCode?: string
     closedStatus?: string
     duplicateOrder?: number
     snapshot: {
@@ -274,7 +275,9 @@ export async function settle(
         const duplicate = tx.corvuspay.duplicateOrder
         if (outcome === 'replay' && !duplicate) throw unavailable()
         if (outcome === 'pending') {
-          if (tx.status === 'pending') await update({ corvuspay })
+          // A stale decline must not erase a verified charge saved after rollback.
+          if (tx.status === 'pending' && tx.corvuspay.responseCode !== '0')
+            await update({ corvuspay })
           return { status: outcome, transactionID: tx.id }
         }
         if (!duplicate && ['failed', 'cancelled', 'expired'].includes(tx.status)) {
@@ -407,7 +410,7 @@ export async function settle(
     return result
   } catch (error) {
     if (stock) await killTransaction(req)
-    payload.logger.error(
+    payload.logger[proof.kind === 'reconcile' ? 'warn' : 'error'](
       {
         orderNumber,
         path: proof.kind,

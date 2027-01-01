@@ -17,6 +17,7 @@ export function corvuspayAdapter(options: CorvusPayAdapterArgs) {
     { name: 'storeId', type: 'text' },
     { name: 'test', type: 'checkbox' },
     { name: 'mock', type: 'checkbox' },
+    { name: 'reconcileAt', type: 'date', index: true },
     { name: 'snapshot', type: 'json' },
     { name: 'closedStatus', type: 'text' },
     { name: 'addressReview', type: 'checkbox' },

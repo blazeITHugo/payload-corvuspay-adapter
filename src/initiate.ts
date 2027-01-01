@@ -160,6 +160,7 @@ export const initiate =
               storeId: config.storeId,
               test: config.testMode,
               mock: config.mock,
+              reconcileAt: new Date().toISOString(),
               snapshot: { ...lines, description, discount, shipping, shippingAddress: address },
             },
           },

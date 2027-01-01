@@ -266,8 +266,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       assert.equal(recent.results.length, 0)
       const first = await adapter.reconcilePending(req, { olderThanMinutes: 0, limit: 1 })
       assert.deepEqual(first.results, [{ orderNumber: a.orderNumber, status: 'unavailable' }])
-      assert.equal(first.nextAfterId, a.id)
-      const sweep = () => adapter.reconcilePending(req, { olderThanMinutes: 0, afterId: a.id })
+      const sweep = () => adapter.reconcilePending(req, { olderThanMinutes: 0, limit: 2 })
       const runs = await Promise.all([sweep(), sweep()])
       assert.ok(
         runs.some((run) =>
@@ -286,6 +285,8 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       )
       a.payment.amount = 2998
       assert.equal((await a.notify()).status, 200)
+      c.payment.status = 'completed'
+      assert.equal((await c.notify()).status, 200)
     },
   )
 
@@ -303,6 +304,41 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     assert.equal(tx.corvuspay.closedStatus, 'failed')
     assert.equal(tx.corvuspay.status, 'completed')
     assert.ok(!tx.order)
+  })
+
+  await t.test('sweeps rotate past unavailable rows and expire abandoned checkouts locally', async () => {
+    const req = await createLocalReq({}, payload)
+    const sweep = (maxAgeHours?: number) =>
+      adapter.reconcilePending(req, { olderThanMinutes: 0, limit: 1, maxAgeHours })
+    for (const options of [{ limit: 101 }, { maxAgeHours: 0.5 }, { maxAgeHours: NaN }])
+      await assert.rejects(adapter.reconcilePending(req, options), /sweep parameters/)
+    const a = await (await fixture()).start()
+    const b = await (await fixture()).start()
+    a.payment.amount = 1
+    assert.deepEqual((await sweep()).results, [{ orderNumber: a.orderNumber, status: 'unavailable' }])
+    assert.deepEqual((await sweep()).results, [{ orderNumber: b.orderNumber, status: 'paid' }])
+    const age = async (hours: number) => payload.update({
+      collection: 'transactions', id: a.id,
+      data: { createdAt: new Date(Date.now() - hours * 3_600_000).toISOString() },
+    })
+    await age(2)
+    assert.equal((await sweep()).results[0].status, 'unavailable')
+    const before = calls
+    assert.equal((await sweep(1)).results[0].status, 'expired')
+    assert.deepEqual((await sweep()).results, [])
+    assert.equal(calls, before)
+    assert.equal((await payload.findByID({ collection: 'transactions', id: a.id })).status, 'expired')
+    a.payment.amount = 2998
+    assert.equal((await adapter.reconcile(req, a.orderNumber)).status, 'review')
+
+    const c = await (await fixture()).start()
+    await payload.update({
+      collection: 'transactions', id: c.id,
+      data: { createdAt: new Date(Date.now() - 25 * 3_600_000).toISOString() },
+    })
+    const previous = calls
+    assert.deepEqual((await sweep()).results, [{ orderNumber: c.orderNumber, status: 'expired' }])
+    assert.equal(calls, previous)
   })
 
   await t.test('a checkout address cannot authorize a decline on another cart', async () => {
@@ -661,7 +697,12 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
           .totalDocs,
         0,
       )
-      assert.equal((await notify()).status, 200)
+      await payload.update({
+        collection: 'transactions', id,
+        data: { createdAt: new Date(Date.now() - 25 * 3_600_000).toISOString() },
+      })
+      const recovery = await adapter.reconcilePending(await createLocalReq({}, payload))
+      assert.ok(recovery.results.some((r) => r.orderNumber === tx.corvuspay.orderNumber && r.status === 'paid'))
       await verify()
     },
   )
