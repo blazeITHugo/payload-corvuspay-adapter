@@ -733,6 +733,41 @@ it('answers the renamed-carts start route with a coded 400 that names the field'
   expect(payload.create).not.toHaveBeenCalled()
 })
 
+it('leaves buyer text that could spell gateway parameters out of the signed form', async () => {
+  const { start, route, data, tx } = fixture()
+  // Posted with this form's signature, these bytes would read as a pre-authorization
+  // of another reference if the value were part of the signed string.
+  const crafted =
+    '11000cart1x Itemcurrencyrsdlanguagesrorder_number' +
+    'a'.repeat(32) +
+    'require_completetruestore_idfixtureversion1.6z'
+  Object.assign(data, {
+    customerEmail: 'first_last@example.com',
+    shippingAddress: { city: 'City', lastName: 'Buyer', postalCode: crafted },
+  })
+  const query = Object.fromEntries(new URL((await start()).redirect).searchParams)
+  // The buyer is not refused and the order keeps what was typed.
+  expect(tx.corvuspay.snapshot.shippingAddress.postalCode).toBe(crafted)
+  const response = await route('/redirect', query)
+  expect(response.status).toBe(200)
+  const { signature, ...fields } = Object.fromEntries(
+    Array.from((await response.text()).matchAll(/name="([^"]+)" value="([^"]*)"/g), (m) => [
+      m[1],
+      m[2],
+    ]),
+  )
+  expect(fields).not.toHaveProperty('cardholder_zip_code')
+  expect(fields).not.toHaveProperty('cardholder_email')
+  expect(fields).toMatchObject({
+    cardholder_surname: 'Buyer',
+    cardholder_city: 'City',
+    require_complete: 'false',
+    order_number: tx.corvuspay.orderNumber,
+  })
+  expect(Object.values(fields).join('')).not.toContain('require_completetrue')
+  expect(signature).toBe(calculateSignature(fields, credentials.secretKey))
+})
+
 it('refuses a stored line break again immediately before signing', async () => {
   const { start, route, tx } = fixture()
   const query = Object.fromEntries(new URL((await start()).redirect).searchParams)

@@ -515,36 +515,43 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     const victim = await fixture()
     const { id, orderNumber, browser } = await victim.start()
     const { buyer } = await fixture()
-    // Checkout text is not filtered, so the attacker obtains a real signed form.
+    // The buyer is not refused, but text that spells gateway fields stays out
+    // of the signed form.
     const addressLine1 = 'amount29.98currencyRSDorder_number' + orderNumber + 'statusdeclinedt'
     const initiated = await call('initiate', { ...buyer, shippingAddress: { addressLine1 } })
     assert.equal(initiated.status, 200)
     const attempt = await initiated.json()
     const { signature, ...form } = await formOf(attempt.redirect)
-    const signed = Object.keys(form)
+    assert.equal(signature, sign(form))
+    assert.ok(!('cardholder_address' in form))
+    assert.ok(!Object.values(form).some((value) => value.includes(orderNumber)))
+    // Even a form signed with those bytes fails as a notification. The only
+    // split into allowed fields keeps the form's other text inside amount.
+    const legacy: Record<string, string> = {
+      amount: '29.98',
+      cancel_url: form.cancel_url,
+      cardholder_address: addressLine1,
+      cart: '2x Item',
+    }
+    const signed = Object.keys(legacy)
       .sort()
-      .map((key) => key + form[key])
+      .map((key) => key + legacy[key])
       .join('')
-    const currency = signed.indexOf('currencyRSDorder_number')
-    const status = signed.indexOf('statusdeclinedt')
-    assert.ok(currency > 0 && status > currency)
-    // The only split of those bytes into notification fields keeps the form's
-    // URLs inside amount. The others drop or add signed fields.
     const split = {
-      amount: signed.slice('amount'.length, currency),
+      amount: signed.slice('amount'.length, signed.indexOf('currencyRSDorder_number')),
       currency: 'RSD',
       order_number: orderNumber,
-      status: signed.slice(status + 'status'.length),
+      status: signed.slice(signed.indexOf('statusdeclinedt') + 'status'.length),
     }
-    assert.equal(sign(split), signature)
+    assert.equal(sign(split), sign(legacy))
     const before = calls
     const replies = []
-    for (const fields of [
-      split,
-      { amount: 29.98, currency: 'RSD', order_number: orderNumber, status: 'declined' },
-      { ...form, order_number: orderNumber, status: 'declined' },
-    ])
-      replies.push((await call('webhook', { ...fields, signature })).status)
+    for (const [fields, proof] of [
+      [split, sign(legacy)],
+      [{ amount: 29.98, currency: 'RSD', order_number: orderNumber, status: 'declined' }, signature],
+      [{ ...form, order_number: orderNumber, status: 'declined' }, signature],
+    ] as const)
+      replies.push((await call('webhook', { ...fields, signature: proof })).status)
     assert.deepEqual(replies, [503, 403, 403])
     assert.equal(calls, before)
     const tx = await row(id)

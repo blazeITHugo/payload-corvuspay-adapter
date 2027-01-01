@@ -51,10 +51,15 @@ async function redirect(
     return unavailable(400)
   const base = routeBase(config, req)
   const { shippingAddress, description } = tx.corvuspay.snapshot
-  const prefill = (key: string) => {
-    const value = shippingAddress?.[key] || tx.billingAddress?.[key]
-    return typeof value === 'string' ? value.trim() : ''
-  }
+  // The signed string has no separators. Buyer text that spells gateway
+  // parameters ("…order_number<ref>require_completetrue…") could be posted to
+  // the gateway as those parameters under this form's signature. Each of
+  // those names has an underscore, and names, addresses and phone numbers
+  // have none. Leave such a value out of the form instead of refusing the
+  // buyer, who can type it at the gateway.
+  const formText = (value: unknown) =>
+    typeof value === 'string' && !value.includes('_') ? value.trim() : ''
+  const prefill = (key: string) => formText(shippingAddress?.[key] || tx.billingAddress?.[key])
   const country = prefill('country').toUpperCase()
   const countryCode = /^[A-Z]{2}$/.test(country) ? country : 'RS'
   const fields = buildCheckoutParams(
@@ -67,7 +72,7 @@ async function redirect(
     false,
     config.secretKey,
     {
-      cardholder_email: tx.customerEmail,
+      cardholder_email: formText(tx.customerEmail),
       cardholder_country_code: countryCode,
       cardholder_country: countryCode,
       cardholder_name: prefill('firstName'),
