@@ -25,7 +25,7 @@ function fixture(options: Partial<CorvusPayAdapterArgs> = {}) {
     db: {
       name: 'postgres',
       sessions: { abc: { db: { execute: vi.fn() } } },
-      updateOne: vi.fn(async () => ({})),
+      updateOne: vi.fn(async (_args: Record<string, unknown>): Promise<object | null> => ({})),
     },
     config: { serverURL: 'https://shop.example.com', routes: { api: '/api' } },
     logger: { error: vi.fn(), warn: vi.fn() },
@@ -605,6 +605,37 @@ it.each(['failed', 'cancelled', 'expired'])(
 )
 
 it('requires a certificate for pending payment sweeps', async () => {
+it('marks the cart purchased on the lock connection without running cart hooks', async () => {
+  const { start, route, signed, payload, req, cart } = fixture()
+  await start()
+  const find = payload.find.getMockImplementation()!
+  payload.find.mockImplementation(async (args: any) =>
+    args.collection === 'carts' ? { docs: [cart] } : find(args),
+  )
+  expect(await (await route('/return', signed())).json()).toEqual({ status: 'paid' })
+  expect(payload.db.updateOne).toHaveBeenCalledWith({
+    collection: 'carts',
+    id: 3,
+    req,
+    data: { purchasedAt: expect.any(String) },
+  })
+  expect(payload.update).not.toHaveBeenCalledWith(expect.objectContaining({ collection: 'carts' }))
+  for (const [args] of payload.db.updateOne.mock.calls) expect(args.req).toBe(req)
+
+  const second = fixture()
+  await second.start()
+  second.payload.find.mockImplementation(async (args: any) =>
+    args.collection === 'carts' ? { docs: [second.cart] } : find(args),
+  )
+  second.payload.db.updateOne.mockImplementation(async ({ collection }) =>
+    collection === 'carts' ? null : {},
+  )
+  expect((await second.route('/return', second.signed())).status).toBe(503)
+  expect(second.payload.update).not.toHaveBeenCalledWith(
+    expect.objectContaining({ data: expect.objectContaining({ order: expect.anything() }) }),
+  )
+})
+
   const { req, adapter } = fixture()
   await expect(adapter.reconcilePending(req)).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
 })

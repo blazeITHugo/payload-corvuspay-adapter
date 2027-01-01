@@ -164,8 +164,11 @@ async function finalizeCallback(
     limit: 1,
     where: { id: { equals: id } },
   })
-  if (cart.docs.length)
-    await payload.update({
+  // The stock cart hook reads products without req. That needs a second
+  // connection, which a pool full of lock holders and waiters can never give.
+  // Write on the lock's own connection, without hooks.
+  if (cart.docs.length) {
+    const updated = await payload.db.updateOne({
       collection: slugs.carts,
       id,
       req,
@@ -173,6 +176,8 @@ async function finalizeCallback(
     })
   for (const item of data.items) {
     const updated = await payload.db.updateOne({
+    if (!updated) throw new PaymentError('Could not mark the cart as purchased')
+  }
       collection: item.variant ? slugs.variants : slugs.products,
       id: item.variant ?? item.product,
       data: { inventory: { $inc: -item.quantity } },

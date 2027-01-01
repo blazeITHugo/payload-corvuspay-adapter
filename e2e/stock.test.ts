@@ -103,6 +103,8 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       pool: {
         connectionString: 'postgres://postgres:fixture@127.0.0.1:' + port + '/corvuspay_e2e',
         onConnect(client) {
+        // Keep the default pool size, but let a regression fail and drain the pool.
+        connectionTimeoutMillis: 10_000,
           releaseProbe ??= () => {
             if ('release' in client && typeof client.release === 'function') client.release()
           }
@@ -247,6 +249,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       assert.equal(
         txs.docs.filter((tx) => tx.order === order.id && tx.status === 'succeeded').length,
         1,
+        pagination: false,
       )
       return txs.docs
     }
@@ -741,3 +744,21 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     },
   )
 })
+  await t.test('12 paid callbacks settle on the default pool', { timeout: 30_000 }, async () => {
+    const checkouts = []
+    for (let i = 0; i < 12; i++) {
+      const { start, verify } = await fixture()
+      checkouts.push({ notify: (await start()).notify, verify })
+    }
+    const replies = await Promise.all(checkouts.map(({ notify }) => notify()))
+    for (const reply of replies) assert.equal(reply.status, 200)
+    for (const { verify } of checkouts) await verify()
+  })
+  await t.test('paid callback races 30 initiations on its cart', { timeout: 30_000 }, async () => {
+    const { buyer, start, verify } = await fixture()
+    const { notify } = await start()
+    const attempts = Array.from({ length: 30 }, () => call('initiate', buyer))
+    const [paid] = await Promise.all([notify(), ...attempts])
+    assert.equal(paid.status, 200)
+    await verify()
+  })
