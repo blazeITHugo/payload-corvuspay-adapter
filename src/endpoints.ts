@@ -191,6 +191,16 @@ export function endpoints(config: Settings): Endpoint[] {
           )
           return unavailable(403)
         }
+        // The buyer can correct this one. Name the field instead of a 503.
+        if (
+          path === '/start' &&
+          error instanceof PaymentError &&
+          error.code === 'INVALID_CHECKOUT_FIELD'
+        )
+          return Response.json(
+            { status: 'invalid', code: error.code, field: error.details?.field },
+            { status: 400, headers },
+          )
         if (path === '/redirect' || path === '/start')
           req.payload.logger.error(
             {

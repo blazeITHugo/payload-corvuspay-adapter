@@ -15,6 +15,9 @@ const stock = [
   'phone',
 ].map((name): TextField => ({ type: 'text', name }))
 
+/** Address fields copied into the signed gateway form. */
+export const prefillKeys = ['firstName', 'lastName', 'addressLine1', 'city', 'postalCode', 'phone']
+
 /** Snapshot only scalar address fields accepted by the configured order schema. */
 export async function shippingAddress(
   req: PayloadRequest,

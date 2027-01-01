@@ -10,21 +10,15 @@ export const callbackFields = {
   ],
 }
 
-const reserved = [
-  ...callbackFields.return, ...callbackFields.webhook, 'signature',
-  'cancel_url', 'cart', 'require_complete', 'store_id', 'success_url', 'version',
-  'cardholder_address', 'cardholder_city', 'cardholder_country', 'cardholder_country_code',
-  'cardholder_email', 'cardholder_name', 'cardholder_phone', 'cardholder_surname',
-  'cardholder_zip_code',
-]
-
-// Escaping would change the data CorvusPay receives. Reject embedded wire
-// keys and characters that HTML form submission would normalize instead.
-export function checkPrefill(value: string) {
-  if (/[\0\r\n]/.test(value) || reserved.some((key) => value.includes(key)))
-    throw new PaymentError('Reserved field sequence in CorvusPay checkout data', {
+// A browser rewrites line breaks when it submits a form and NUL does not
+// survive it, so the gateway would sign other bytes than these. No other
+// checkout text is refused.
+export function checkFormValue(field: string, value: string) {
+  if (/[\0\r\n]/.test(value))
+    throw new PaymentError('Line breaks and NUL are not allowed in ' + field, {
       code: 'INVALID_CHECKOUT_FIELD',
       status: 400,
+      details: { field },
     })
 }
 
@@ -118,8 +112,8 @@ export function buildCheckoutParams(
   Object.keys(params).forEach((key) => {
     if (params[key] === undefined || params[key] === '') {
       delete params[key]
-    } else if (key.startsWith('cardholder_') || key === 'cart') {
-      checkPrefill(params[key])
+    } else {
+      checkFormValue(key, params[key])
     }
   })
 

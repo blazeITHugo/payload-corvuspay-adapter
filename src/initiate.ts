@@ -1,4 +1,4 @@
-import { shippingAddress } from './address'
+import { prefillKeys, shippingAddress } from './address'
 import { randomBytes } from 'node:crypto'
 import type { PaymentAdapter } from '@payloadcms/plugin-ecommerce/types'
 import {
@@ -14,7 +14,7 @@ import {
 import { requireVerification, routeBase, type Settings } from './settings'
 import type { CheckoutContext } from './types'
 import { buildCartDescription } from './utils/api'
-import { calculateSignature, checkPrefill, checkoutKey } from './utils/signature'
+import { calculateSignature, checkFormValue, checkoutKey } from './utils/signature'
 
 function cents(value: number, max = Number.MAX_SAFE_INTEGER) {
   if (!Number.isSafeInteger(value) || value < 0 || value > max)
@@ -39,11 +39,17 @@ export const initiate =
       throw new PaymentError('Invalid or stale currency')
     const address = await shippingAddress(req, config.slugs.orders, data.shippingAddress)
     if (!config.mock) {
-      checkPrefill(customerEmail)
-      for (const source of [address, data.billingAddress]) {
+      checkFormValue('customerEmail', customerEmail)
+      const sources: Record<string, unknown> = {
+        shippingAddress: address,
+        billingAddress: data.billingAddress,
+      }
+      for (const [name, source] of Object.entries(sources)) {
         if (!source || typeof source !== 'object') continue
-        for (const value of Object.values(source))
-          if (typeof value === 'string') checkPrefill(value.trim())
+        for (const key of prefillKeys) {
+          const value = (source as Record<string, unknown>)[key]
+          if (typeof value === 'string') checkFormValue(name + '.' + key, value.trim())
+        }
       }
     }
     const customerId = await resolveCustomerId(req, customerEmail, {
@@ -136,7 +142,6 @@ export const initiate =
             return { name: name || 'Item', quantity }
           }),
         )
-        if (!config.mock) checkPrefill(description)
         const tx = await payload.create({
           collection: transactionsSlug,
           req,

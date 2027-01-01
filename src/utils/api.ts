@@ -62,9 +62,11 @@ export function buildCartDescription(items: Array<{ name: string; quantity: numb
     return 'Order items'
   }
 
+  // Titles come from the catalog. A buyer cannot fix a line break in one.
   return items
     .map((item) => `${item.quantity}x ${item.name}`)
     .join(', ')
+    .replace(/[\0\r\n]+/g, ' ')
     .substring(0, 255) // CorvusPay cart field limit
 }
 

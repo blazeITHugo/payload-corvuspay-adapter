@@ -651,21 +651,92 @@ it('refuses the certificate bypass in production even for a test store', () => {
 })
 
 it.each([
+  { customerEmail: 'John.Carter@example.com' },
+  { customerEmail: 'paramount.status@example.com' },
   { customerEmail: 'order_number@example.com' },
-  { billingAddress: { city: 'cardholder_address' } },
-  { shippingAddress: { firstName: 'response_code' } },
-  { shippingAddress: { phone: '123\n456' } },
-])('rejects ambiguous prefill before creating a transaction %j', async (changes) => {
+  { shippingAddress: { lastName: 'mccarthy', addressLine1: 'Cathcart Road 12', city: 'Cartagena' } },
+  { shippingAddress: { firstName: 'response_code', city: 'cardholder_address' } },
+  { billingAddress: { company: 'Paramount d.o.o.', addressLine1: 'Rue Descartes 5' } },
+  { title: 'Toner cartridge' },
+  { title: 'English language course, new version' },
+])('accepts ordinary checkout text that contains a gateway field name %j', async (changes) => {
+  const { start, route, data, product, tx } = fixture()
+  const { title, ...buyer } = changes as { title?: string }
+  Object.assign(data, buyer)
+  if (title) Object.assign(product, { title })
+  const query = Object.fromEntries(new URL((await start()).redirect).searchParams)
+  if (title) expect(tx.corvuspay.snapshot.description).toBe('2x ' + title)
+  const response = await route('/redirect', query)
+  expect(response.status).toBe(200)
+  const { signature, ...fields } = Object.fromEntries(
+    Array.from((await response.text()).matchAll(/name="([^"]+)" value="([^"]*)"/g), (m) => [
+      m[1],
+      m[2],
+    ]),
+  )
+  expect(signature).toBe(calculateSignature(fields, credentials.secretKey))
+})
+
+it.each([
+  [{ shippingAddress: { phone: '123\n456' } }, 'shippingAddress.phone'],
+  [{ shippingAddress: { addressLine1: 'Knez Mihailova 12\r\nsprat 2' } }, 'shippingAddress.addressLine1'],
+  [{ billingAddress: { city: 'Novi\rSad' } }, 'billingAddress.city'],
+  [{ billingAddress: { lastName: 'Buyer\0' + 'x' } }, 'billingAddress.lastName'],
+])('names the field when a form value has a line break or NUL %j', async (changes, field) => {
   const { start, payload, data } = fixture()
   Object.assign(data, changes)
-  await expect(start()).rejects.toMatchObject({ code: 'INVALID_CHECKOUT_FIELD' })
+  await expect(start()).rejects.toMatchObject({
+    code: 'INVALID_CHECKOUT_FIELD',
+    status: 400,
+    details: { field },
+  })
   expect(payload.create).not.toHaveBeenCalled()
 })
 
-it('checks stored prefill again immediately before signing', async () => {
+it('keeps line breaks in address fields that never reach the gateway form', async () => {
+  const { start, data, tx } = fixture()
+  Object.assign(data, {
+    shippingAddress: { city: 'City', addressLine2: 'Floor 2\nDoor 5' },
+    billingAddress: { company: 'Example\nd.o.o.' },
+  })
+  await expect(start()).resolves.toMatchObject({ transactionID: 7 })
+  expect(tx.corvuspay.snapshot.shippingAddress.addressLine2).toBe('Floor 2\nDoor 5')
+})
+
+it('flattens a line break in a product title instead of refusing the checkout', async () => {
+  const { start, product, tx } = fixture()
+  Object.assign(product, { title: 'Two\r\nlines' })
+  await start()
+  expect(tx.corvuspay.snapshot.description).toBe('2x Two lines')
+})
+
+it('answers the renamed-carts start route with a coded 400 that names the field', async () => {
+  const { adapter, req, payload } = fixture({ slugMap: { carts: 'baskets' } })
+  const handler = adapter.endpoints!.find((e) => e.path === '/start')!.handler
+  const response = await handler(
+    Object.assign(req, {
+      method: 'POST',
+      headers: new Headers(),
+      json: async () => ({
+        cartID: 3,
+        customerEmail: 'buyer@example.com',
+        shippingAddress: { city: 'Novi\nSad' },
+      }),
+    }),
+  )
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({
+    status: 'invalid',
+    code: 'INVALID_CHECKOUT_FIELD',
+    field: 'shippingAddress.city',
+  })
+  expect(payload.create).not.toHaveBeenCalled()
+})
+
+it('refuses a stored line break again immediately before signing', async () => {
   const { start, route, tx } = fixture()
   const query = Object.fromEntries(new URL((await start()).redirect).searchParams)
-  tx.corvuspay.snapshot.shippingAddress.city = 'order_number'
+  tx.corvuspay.snapshot.shippingAddress.city = 'Novi\nSad'
   expect((await route('/redirect', query)).status).toBe(503)
 })
 

@@ -160,6 +160,36 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
           : {},
       ),
     })
+  const formOf = async (redirect: string) => {
+    const url = new URL(redirect)
+    assert.equal(url.pathname, '/api/payments/corvuspay/redirect')
+    const interstitial = await call('redirect' + url.search)
+    assert.equal(interstitial.status, 200)
+    const html = await interstitial.text()
+    assert.match(
+      html,
+      /<form method="post" action="https:\/\/wallet\.test\.corvuspay\.com\/checkout\/">/,
+    )
+    return Object.fromEntries(
+      Array.from(html.matchAll(/name="([^"]+)" value="([^"]*)"/g), (m) => [m[1], m[2]]),
+    ) as Record<string, string>
+  }
+  const row = (id: number) => payload.findByID({ collection: 'transactions', id, depth: 0 })
+  const age = (id: number, hours: number) =>
+    payload.update({
+      collection: 'transactions',
+      id,
+      data: { createdAt: new Date(Date.now() - hours * 3_600_000).toISOString() },
+    })
+  // Backoff schedules the next check in the future. Make the row due again.
+  const due = (id: number) =>
+    payload.db.updateOne({
+      collection: 'transactions',
+      id,
+      data: { corvuspay: { reconcileAt: new Date(Date.now() - 1000).toISOString() } },
+    })
+  const close = (id: number) =>
+    payload.update({ collection: 'transactions', id, data: { status: 'cancelled' } })
   const fixture = async () => {
     const product = await payload.create({
       collection: 'products',
@@ -189,17 +219,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       assert.equal(response.status, 200)
       const { redirect, orderNumber, transactionID: id } = await response.json()
       const url = new URL(redirect)
-      assert.equal(url.pathname, '/api/payments/corvuspay/redirect')
-      const interstitial = await call('redirect' + url.search)
-      assert.equal(interstitial.status, 200)
-      const html = await interstitial.text()
-      assert.match(
-        html,
-        /<form method="post" action="https:\/\/wallet\.test\.corvuspay\.com\/checkout\/">/,
-      )
-      const { signature, ...fields } = Object.fromEntries(
-        Array.from(html.matchAll(/name="([^"]+)" value="([^"]*)"/g), (m) => [m[1], m[2]]),
-      )
+      const { signature, ...fields } = await formOf(redirect)
       assert.equal(signature, sign(fields))
       assert.equal(fields.order_number, orderNumber)
       assert.equal(fields.amount, '29.98')
@@ -352,28 +372,79 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     const victim = await fixture()
     const { id, orderNumber, browser } = await victim.start()
     const { buyer } = await fixture()
+    // Checkout text is not filtered, so the attacker obtains a real signed form.
     const addressLine1 = 'amount29.98currencyRSDorder_number' + orderNumber + 'statusdeclinedt'
     const initiated = await call('initiate', { ...buyer, shippingAddress: { addressLine1 } })
-    assert.ok(initiated.status >= 400)
-
-    // Even a previously signed form with those bytes must fail as a webhook.
-    const legacy = { amount: '29.98', cardholder_address: addressLine1, cart: '2x Item' }
-    const fields = {
-      a: 'mount29.98cardholder_address',
-      amount: '29.98',
+    assert.equal(initiated.status, 200)
+    const attempt = await initiated.json()
+    const { signature, ...form } = await formOf(attempt.redirect)
+    const signed = Object.keys(form)
+      .sort()
+      .map((key) => key + form[key])
+      .join('')
+    const currency = signed.indexOf('currencyRSDorder_number')
+    const status = signed.indexOf('statusdeclinedt')
+    assert.ok(currency > 0 && status > currency)
+    // The only split of those bytes into notification fields keeps the form's
+    // URLs inside amount. The others drop or add signed fields.
+    const split = {
+      amount: signed.slice('amount'.length, currency),
       currency: 'RSD',
       order_number: orderNumber,
-      status: 'declined',
-      t: 'cart2x Item',
+      status: signed.slice(status + 'status'.length),
     }
-    assert.equal(sign(legacy), sign(fields))
+    assert.equal(sign(split), signature)
     const before = calls
-    assert.equal((await call('webhook', { ...fields, signature: sign(legacy) })).status, 403)
+    const replies = []
+    for (const fields of [
+      split,
+      { amount: 29.98, currency: 'RSD', order_number: orderNumber, status: 'declined' },
+      { ...form, order_number: orderNumber, status: 'declined' },
+    ])
+      replies.push((await call('webhook', { ...fields, signature })).status)
+    assert.deepEqual(replies, [503, 403, 403])
     assert.equal(calls, before)
-    assert.equal((await payload.findByID({ collection: 'transactions', id })).status, 'pending')
+    const tx = await row(id)
+    assert.equal(tx.status, 'pending')
+    assert.ok(!tx.corvuspay.status)
+    await close(attempt.transactionID)
     assert.equal((await browser()).status, 200)
     await victim.verify()
   })
+
+  await t.test(
+    'ordinary names, addresses and e-mails containing gateway field names start a payment',
+    async () => {
+      for (const body of [
+        { customerEmail: 'John.Carter@example.com' },
+        { customerEmail: 'paramount.status@example.com' },
+        {
+          shippingAddress: { lastName: 'mccarthy', addressLine1: 'Cathcart Road 12', city: 'Cartagena' },
+        },
+        { billingAddress: { company: 'Paramount d.o.o.', addressLine1: 'Rue Descartes 5' } },
+      ]) {
+        const { buyer } = await fixture()
+        const reply = await call('initiate', { ...buyer, ...body })
+        assert.equal(reply.status, 200, JSON.stringify(body))
+        const { redirect, transactionID } = await reply.json()
+        const { signature, ...fields } = await formOf(redirect)
+        assert.equal(signature, sign(fields))
+        await close(transactionID)
+      }
+      // A line break would reach the gateway as other bytes than the signed ones.
+      const { buyer, cart } = await fixture()
+      const refused = await call('initiate', {
+        ...buyer,
+        shippingAddress: { addressLine1: 'Knez Mihailova 12\nsprat 2' },
+      })
+      assert.ok(refused.status >= 400)
+      const created = await payload.find({
+        collection: 'transactions',
+        where: { 'corvuspay.cartId': { equals: cart.id } },
+      })
+      assert.equal(created.totalDocs, 0)
+    },
+  )
 
   for (const withReturn of [true, false]) {
     await t.test('a declined card can be retried on the same reference, return=' + withReturn, async () => {
