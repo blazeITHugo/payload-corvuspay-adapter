@@ -174,10 +174,10 @@ async function finalizeCallback(
       req,
       data: { purchasedAt: new Date().toISOString() },
     })
-  for (const item of data.items) {
-    const updated = await payload.db.updateOne({
     if (!updated) throw new PaymentError('Could not mark the cart as purchased')
   }
+  for (const item of data.items) {
+    const updated = await payload.db.updateOne({
       collection: item.variant ? slugs.variants : slugs.products,
       id: item.variant ?? item.product,
       data: { inventory: { $inc: -item.quantity } },

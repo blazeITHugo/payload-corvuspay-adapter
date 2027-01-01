@@ -101,10 +101,10 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     admin: { importMap: { autoGenerate: false } },
     db: postgresAdapter({
       pool: {
-        connectionString: 'postgres://postgres:fixture@127.0.0.1:' + port + '/corvuspay_e2e',
-        onConnect(client) {
         // Keep the default pool size, but let a regression fail and drain the pool.
         connectionTimeoutMillis: 10_000,
+        connectionString: 'postgres://postgres:fixture@127.0.0.1:' + port + '/corvuspay_e2e',
+        onConnect(client) {
           releaseProbe ??= () => {
             if ('release' in client && typeof client.release === 'function') client.release()
           }
@@ -227,6 +227,7 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       const txs = await payload.find({
         collection: 'transactions',
         depth: 0,
+        pagination: false,
         where: { 'corvuspay.cartId': { equals: cart.id } },
       })
       const orders = await payload.find({
@@ -249,7 +250,6 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       assert.equal(
         txs.docs.filter((tx) => tx.order === order.id && tx.status === 'succeeded').length,
         1,
-        pagination: false,
       )
       return txs.docs
     }
@@ -743,7 +743,6 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
       await verify()
     },
   )
-})
   await t.test('12 paid callbacks settle on the default pool', { timeout: 30_000 }, async () => {
     const checkouts = []
     for (let i = 0; i < 12; i++) {
@@ -762,3 +761,4 @@ test('unpatched ecommerce, PostgreSQL and simulated CorvusPay', async (t) => {
     assert.equal(paid.status, 200)
     await verify()
   })
+})

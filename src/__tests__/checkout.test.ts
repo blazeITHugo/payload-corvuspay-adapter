@@ -604,7 +604,6 @@ it.each(['failed', 'cancelled', 'expired'])(
   },
 )
 
-it('requires a certificate for pending payment sweeps', async () => {
 it('marks the cart purchased on the lock connection without running cart hooks', async () => {
   const { start, route, signed, payload, req, cart } = fixture()
   await start()
@@ -636,6 +635,7 @@ it('marks the cart purchased on the lock connection without running cart hooks',
   )
 })
 
+it('requires a certificate for pending payment sweeps', async () => {
   const { req, adapter } = fixture()
   await expect(adapter.reconcilePending(req)).rejects.toMatchObject({ code: 'STATUS_UNVERIFIABLE' })
 })
